@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Canvas – Sett inn mal",
-  "version": "2.3.1",
-  "version_name": "2.3.1 – ✋ tåler at Canvas rydder i HTML-en ved lagring (27.10.2026)",
+  "version": "2.3.2",
+  "version_name": "2.3.2 – Copilot på copilot.cloud.microsoft godtas (5.11.2026)",
   "description": "Henter maler fra en malside i Canvas og setter dem inn i SpeedGrader. Støtter flere fag og maler på nynorsk (oversatt med Microsoft 365 Copilot).",
   "permissions": ["activeTab", "scripting", "commands", "storage", "tabs"],
-  "host_permissions": ["https://*.instructure.com/*", "https://m365.cloud.microsoft/*"],
+  "host_permissions": ["https://*.instructure.com/*", "https://m365.cloud.microsoft/*", "https://copilot.cloud.microsoft/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html", "default_icon": { "16": "icon16.png", "48": "icon48.png" } },
   "commands": {

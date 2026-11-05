@@ -2,6 +2,12 @@ importScripts('felles.js');
 
 let innsettingAktiv = false;
 const COPILOT_URL = 'https://m365.cloud.microsoft/chat';
+// Copilot finnes på to adresser: Microsoft sender en del skolekontoer videre fra
+// m365.cloud.microsoft til copilot.cloud.microsoft («?redirfrom=mcmToCcm», sett hos
+// en lærer 5.11.2026). Begge er samme Copilot; utvidelsen godtar begge. Før dette
+// ble videresendingen tolket som at læreren var logget ut.
+const COPILOT_VERTAR = ['https://m365.cloud.microsoft/', 'https://copilot.cloud.microsoft/'];
+const erCopilotAdresse = (u) => !!u && COPILOT_VERTAR.some(v => u.startsWith(v));
 
 chrome.commands.onCommand.addListener(async (command) => {
   if (command === 'sett-inn-mal') await settInnMal(false);
@@ -466,9 +472,9 @@ async function finnCopilotFane() {
   const { copilotTabId } = await chrome.storage.local.get('copilotTabId');
   if (copilotTabId) {
     const t = await chrome.tabs.get(copilotTabId).catch(() => null);
-    if (t?.url?.startsWith('https://m365.cloud.microsoft/')) return t;
+    if (erCopilotAdresse(t?.url)) return t;
   }
-  const [åpen] = await chrome.tabs.query({ url: 'https://m365.cloud.microsoft/*' });
+  const [åpen] = await chrome.tabs.query({ url: COPILOT_VERTAR.map(v => v + '*') });
   return åpen || null;
 }
 
@@ -518,8 +524,9 @@ async function køyrIFane(tabId, prompt, berreLes = false) {
   } catch (e) {
     // Typisk: fanen ble sendt videre til Microsofts innlogging
     const nå = await chrome.tabs.get(tabId).catch(() => null);
-    return nå?.url && !nå.url.startsWith('https://m365.cloud.microsoft/')
-      ? { feil: 'Du er ikke innlogget i Copilot. Logg inn med skolekontoen i Copilot-fanen og prøv igjen.', steg: 'innlogging' }
+    // Adressen (uten spørredel) står i meldingen, så feilsøking ikke må gjette
+    return nå?.url && !erCopilotAdresse(nå.url)
+      ? { feil: `Du er ikke innlogget i Copilot (fanen havnet på ${new URL(nå.url).host}). Logg inn med skolekontoen i Copilot-fanen og prøv igjen.`, steg: 'innlogging' }
       : { feil: 'Copilot: ' + e.message, steg: 'ukjend' };
   }
 }
