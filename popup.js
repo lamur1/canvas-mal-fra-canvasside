@@ -1,15 +1,68 @@
 // Vis kursliste ved oppstart
 lastKursliste();
 
+// Faget i den aktive fanen (null utenfor et fag) – styrer om nynorsk vises.
+// Et fag kjennes igjen på adresse + nummer («opphav|nummer»): beta er en kopi av
+// live, så samme fagnummer finnes begge steder (se background.js).
+let aktivNøkkel = null;
+const opphavAv = (u) => { try { return new URL(u).origin; } catch (e) { return ''; } };
+const fagNøkkel = (k) => opphavAv(k.url) + '|' + k.kursId;
+// Miljøet malsiden ligger i: 'test', 'beta' eller '' (live). Vises som merke foran
+// fagnavnet, siden test, beta og live kan ha samme fag med samme navn.
+const miljø = (u) => {
+  let vert = '';
+  try { vert = new URL(u).hostname; } catch (e) { /* ugyldig adresse */ }
+  return vert.match(/\.(test|beta)\.instructure\.com$/)?.[1] || '';
+};
+
+// Viser lista med en gang fra lagringen, og på nytt når bakgrunnsdelen har
+// avgjort nynorsk-valget for fag lagret før 2.4 (leser malsiden via Canvas-fanen).
 async function lastKursliste() {
   const data = await chrome.storage.local.get('kurs');
-  const kurs = data.kurs || [];
-  visKursliste(kurs);
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const id = tab?.url?.match(/\/courses\/(\d+)/)?.[1];
+  aktivNøkkel = id ? opphavAv(tab.url) + '|' + id : null;
+  visKursliste(data.kurs || []);
+  const r = await chrome.runtime.sendMessage({ action: 'nn-status' }).catch(() => null);
+  if (r?.kurs) visKursliste(r.kurs);
+}
+
+// ─── NYNORSK PER FAG (2.4) ───────────────────────────────────────────────────
+// nn: true = på, false = av, mangler = fag fra før 2.4 som ikke er avgjort ennå
+// (vises som på, slik utvidelsen virket før). Nynorsk-knappen, personvernboksen
+// og Nynorsk-seksjonen vises når faget i den aktive fanen har nynorsk på – eller,
+// utenfor et lagret fag, når minst ett fag har det.
+const nnPå = (k) => k.nn !== false;
+
+function visNynorskDelar(kurs) {
+  const aktivt = kurs.find(k => fagNøkkel(k) === aktivNøkkel);
+  const vis = aktivt ? nnPå(aktivt) : kurs.some(nnPå);
+  document.querySelectorAll('.nn-del').forEach(e => { e.style.display = vis ? 'block' : 'none'; });
+}
+
+async function byttNynorsk(k) {
+  const el = document.getElementById('malside-status');
+  if (nnPå(k)) {
+    await chrome.runtime.sendMessage({ action: 'nn-sett', nøkkel: fagNøkkel(k), verdi: false });
+    el.style.color = '#555';
+    el.textContent = `Nynorsk er slått av for «${k.namn}». Nynorsk-kolonnen på malsiden blir stående urørt.`;
+  } else {
+    const ja = await spør(`Slå på nynorsk for «${k.namn}»?\n\n` +
+      'Utvidelsen oversetter malene med Microsoft 365 Copilot (skolekontoen din). Bare malteksten sendes, aldri elevnavn.\n\n' +
+      'Malsiden åpnes. Mangler den Nynorsk-kolonnen, trykker du «Legg til Nynorsk-kolonnen og oversett» øverst på siden.',
+      'Slå på og åpne malsiden');
+    if (!ja) return;
+    await chrome.runtime.sendMessage({ action: 'nn-sett', nøkkel: fagNøkkel(k), verdi: true });
+    chrome.tabs.create({ url: k.url });
+  }
+  const data = await chrome.storage.local.get('kurs');
+  visKursliste(data.kurs || []);
 }
 
 function visKursliste(kurs) {
   const liste = document.getElementById('kursliste');
   liste.innerHTML = '';
+  visNynorskDelar(kurs);
 
   if (kurs.length === 0) {
     liste.innerHTML = '<div class="ingen-kurs">Ingen fag lagret ennå.</div>';
@@ -28,12 +81,36 @@ function visKursliste(kurs) {
     const namn = document.createElement('div');
     namn.className = 'kurs-namn';
     namn.textContent = '📄 ' + k.namn;
+    const m = miljø(k.url);
+    if (m) {
+      const b = document.createElement('span');
+      b.className = 'kurs-miljo kurs-miljo-' + m;
+      b.textContent = m.toUpperCase();
+      namn.prepend(b);
+    }
     const lenke = document.createElement('a');
     lenke.className = 'kurs-url';
     lenke.href = k.url;
     lenke.target = '_blank';
     lenke.textContent = k.url;
-    tekst.append(namn, lenke);
+    // Brikke: «🈁 Nynorsk» med bryteren rett ved siden av. Bryteren settes tilbake
+    // med en gang; lista tegnes på nytt med riktig stilling når valget er lagret
+    // (å slå på krever bekreftelse – Avbryt skal ikke etterlate bryteren på).
+    const nn = document.createElement('label');
+    nn.className = 'kurs-nn' + (nnPå(k) ? ' pa' : '');
+    nn.title = nnPå(k) ? 'Nynorsk er på for dette faget' : 'Nynorsk er av for dette faget';
+    const nnTekst = document.createElement('span');
+    nnTekst.textContent = '🈁 Nynorsk';
+    const nnBoks = document.createElement('input');
+    nnBoks.type = 'checkbox';
+    nnBoks.setAttribute('role', 'switch');
+    nnBoks.checked = nnPå(k);
+    nnBoks.setAttribute('aria-label', `Nynorsk for ${k.namn}`);
+    const spor = document.createElement('span');
+    spor.className = 'bryter';
+    nnBoks.addEventListener('change', () => { nnBoks.checked = nnPå(k); byttNynorsk(k); });
+    nn.append(nnTekst, nnBoks, spor);
+    tekst.append(namn, lenke, nn);
 
     const kopier = document.createElement('button');
     kopier.className = 'kurs-kopier';
@@ -177,7 +254,7 @@ document.getElementById('lagre').addEventListener('click', async () => {
   // Sjekk duplikat
   const eksisterande = await chrome.storage.local.get('kurs');
   const kursliste = eksisterande.kurs || [];
-  if (kursliste.some(k => k.kursId === kursId)) {
+  if (kursliste.some(k => fagNøkkel(k) === opphavAv(url) + '|' + kursId)) {
     status.style.color = 'orange';
     status.textContent = '⚠ Dette faget er allerede lagret.';
     return;
@@ -194,7 +271,7 @@ document.getElementById('lagre').addEventListener('click', async () => {
     return;
   }
 
-  kursliste.push({ kursId, url, namn: result.namn });
+  kursliste.push({ kursId, url, namn: result.namn, nn: false });  // nynorsk av som standard (2.4)
   await chrome.storage.local.set({ kurs: kursliste });
 
   urlInput.value = '';

@@ -46,6 +46,26 @@
     button.liten { padding: 6px 10px; background: #0460a7; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 12px; white-space: nowrap; }
     button.liten:hover { background: #034f8a; }
     #legg-til-status { font-size: 11px; color: #888; margin-top: 4px; min-height: 14px; }
+    /* Nynorsk-bryter per fag (2.4): kompakt brikke – «🈁 Nynorsk» med bryteren rett ved
+       siden av, i en avrundet boks som bare er så bred som innholdet (teksten og bryteren
+       hører sammen). Avkrysningsboks med role="switch" (tastatur og skjermleser).
+       På = lysegrønn boks, grønn tekst og bryter (nynorskfargen, som nynorsk-knappen).
+       Av = lys grå boks, grå tekst. */
+    .kurs-nn { display: inline-flex; align-items: center; gap: 8px; margin-top: 6px; padding: 3px 4px 3px 9px; border-radius: 14px; border: 1px solid #dfe3e6; background: #f4f5f6; font-size: 12px; color: #666; cursor: pointer; user-select: none; transition: background 0.15s, border-color 0.15s; }
+    .kurs-nn:hover { border-color: #b9c2c8; }
+    .kurs-nn.pa { background: #eef6f1; border-color: #b9dcc7; color: #14603a; font-weight: bold; }
+    .kurs-nn.pa:hover { border-color: #1a7a4a; }
+    .kurs-nn input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+    .kurs-nn .bryter { position: relative; flex-shrink: 0; width: 32px; height: 18px; border-radius: 9px; background: #c4c9cf; transition: background 0.15s; }
+    .kurs-nn .bryter::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.3); transition: transform 0.15s; }
+    .kurs-nn input:checked + .bryter { background: #1a7a4a; }
+    .kurs-nn input:checked + .bryter::after { transform: translateX(14px); }
+    .kurs-nn input:focus-visible + .bryter { outline: 2px solid #1a7a4a; outline-offset: 2px; }
+    .nn-del { display: none; }
+    /* Merke for fag som ikke er i live: BETA oransje, TEST lilla */
+    .kurs-miljo { display: inline-block; font-size: 9px; font-weight: bold; letter-spacing: 0.5px; color: #fff; border-radius: 3px; padding: 1px 4px; margin-right: 5px; vertical-align: 1px; }
+    .kurs-miljo-beta { background: #c46a00; }
+    .kurs-miljo-test { background: #6b3fa0; }
     .ingen-kurs { font-size: 12px; color: #aaa; font-style: italic; margin-bottom: 6px; }
     .spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid #ccc; border-top-color: #0460a7; border-radius: 50%; animation: spin 0.6s linear infinite; margin-right: 4px; vertical-align: middle; }
     @keyframes spin { to { transform: rotate(360deg); } }
@@ -53,7 +73,7 @@
 </head>
 <body>
   <button class="hoved" id="btn">📋 Sett inn mal</button>
-  <button class="hoved nynorsk" id="btn-nynorsk">🈁 Sett inn mal på nynorsk</button>
+  <button class="hoved nynorsk nn-del" id="btn-nynorsk">🈁 Sett inn mal på nynorsk</button>
   <div id="status"></div>
 
   <div id="reserve">
@@ -73,30 +93,34 @@
     <div class="hint" id="reserve-status"></div>
   </div>
 
-  <div class="personvern-note">
+  <div class="personvern-note nn-del">
     🔒 Når nynorsken lages, sendes bare <strong>malteksten</strong> til Microsoft 365 Copilot med
     skolekontoen din. Elevnavnet sendes aldri – det settes inn lokalt
     <em>etter</em> oversettelsen.<br>
     <strong>Husk:</strong> malene skal ikke inneholde personidentifiserende opplysninger.
   </div>
 
+  <div class="nn-del">
+    <hr class="skillelinje">
+    <div class="seksjon-tittel">Nynorsk</div>
+    <div class="hint" style="font-size:12px;color:#555;margin-bottom:6px">Nynorsken lages, sjekkes og justeres på malsiden – der ligger også ledeteksten.
+      Åpne malsiden med ↗ ved faget under.</div>
+  </div>
   <hr class="skillelinje">
-  <div class="seksjon-tittel">Nynorsk</div>
-  <div class="hint" style="font-size:12px;color:#555;margin-bottom:6px">Nynorsken lages, sjekkes og justeres på malsiden – der ligger også ledeteksten.
-    Åpne malsiden med ↗ ved faget under.</div>
   <details class="rettleiing">
     <summary>Slik bruker du utvidelsen</summary>
     <ol>
       <li><strong>Sett inn mal</strong> i SpeedGrader med knappene over, hurtigtast eller Stream Deck:
-        bokmål ⌘⇧M, nynorsk ⌥⇧Y (Windows: Ctrl+Shift+M og Ctrl+Shift+Y). Tastene kan endres i
+        bokmål ⌘⇧M, nynorsk ⌥⇧Y (Windows: Ctrl+Shift+M og Ctrl+Shift+Y – nynorsk bare der det er slått på). Tastene kan endres i
         <code>chrome://extensions/shortcuts</code>.</li>
-      <li><strong>Malsiden</strong> har kolonnene Tittel innlevering | Bokmål | Nynorsk. Bokmål er fasit:
-        lagrer du siden etter å ha endret bokmål, oversetter utvidelsen malen til nynorsk.
-        Verktøylinjen øverst på malsiden viser status, ledeteksten og «Oversett alle på nytt».
-        Veiledningen på malsiden forklarer resten.</li>
+      <li><strong>Malsiden</strong> har kolonnene Tittel innlevering | Bokmål. Bokmål er fasit.</li>
+      <li><strong>Nynorsk</strong> er av som standard. Trenger du det, slår du på bryteren «Nynorsk» ved faget under.
+        Da får malsiden en Nynorsk-kolonne: lagrer du siden etter å ha endret bokmål, oversetter utvidelsen malen
+        med Microsoft 365 Copilot. Verktøylinjen øverst på malsiden viser status, ledeteksten og «Oversett alle på nytt».
+        Slår du nynorsk av igjen, blir Nynorsk-kolonnen stående urørt.</li>
       <li><strong>Ny i et fag?</strong> Åpne faget og trykk «📄 Lag malside fra modulene i dette faget».
         Trykk samme knapp når modulene endres – nye innleveringer og nye navn kommer med.</li>
-      <li><strong>Vær innlogget i Office 365</strong> (f.eks. Outlook) i Chrome. Copilot logger seg da inn av seg selv.
+      <li><strong>Nynorsk: vær innlogget i Office 365</strong> (f.eks. Outlook) i Chrome. Copilot logger seg da inn av seg selv.
         Utvidelsen bruker en Copilot-fane som ligger bak – bruk den bare til utvidelsen.</li>
       <li>Les gjennom nynorsken før du sender kommentaren.</li>
     </ol>

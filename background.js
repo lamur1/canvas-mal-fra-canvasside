@@ -9,6 +9,66 @@ const COPILOT_URL = 'https://m365.cloud.microsoft/chat';
 const COPILOT_VERTAR = ['https://m365.cloud.microsoft/', 'https://copilot.cloud.microsoft/'];
 const erCopilotAdresse = (u) => !!u && COPILOT_VERTAR.some(v => u.startsWith(v));
 
+// ─── HVILKET FAG? (2.4) ──────────────────────────────────────────────────────
+// Et fag kjennes igjen på adresse + fagnummer, ikke bare nummeret: beta er en kopi
+// av live, så fag 571 i beta har samme nummer som 571 i live. Før 2.4 trodde
+// «Lag malside» i beta at faget fantes (fordi live-571 var lagret) og oppdaterte
+// i stedet for å lage ny side (sett 27.11.2026). Nøkkelen er «opphav|nummer».
+const opphavAv = (u) => { try { return new URL(u).origin; } catch (e) { return ''; } };
+const fagNøkkel = (k) => opphavAv(k.url) + '|' + k.kursId;
+const nøkkelFor = (url, kursId) => opphavAv(url) + '|' + kursId;
+const finnFag = (kurs, nøkkel) => kurs.find(x => fagNøkkel(x) === nøkkel);
+
+// ─── NYNORSK PER FAG (2.4) ───────────────────────────────────────────────────
+// Nynorsk er av som standard og slås på per fag i utvidelsen (kurs[].nn = true/false).
+// Bare lærerne på de øverste trinnene trenger nynorsk. Når det er av, er alt som har
+// med nynorsk å gjøre borte: knappen i menyen, verktøylinja på malsiden, automatisk
+// oversettelse ved lagring (Copilot åpnes aldri) og Nynorsk-kolonnen på nye malsider.
+// Ingenting slettes: en Nynorsk-kolonne som finnes, blir stående urørt.
+// Fag lagret før 2.4 har ikke feltet. Da avgjøres det første gang malsiden leses:
+// på hvis Nynorsk-kolonnen har innhold (læreren bruker nynorsk alt), ellers av.
+// (Bare at kolonnen finnes, sier ingenting – «Lag malside» la den alltid inn før 2.4.)
+async function settNnValg(nøkkel, verdi) {
+  const { kurs = [] } = await chrome.storage.local.get('kurs');
+  const k = finnFag(kurs, nøkkel);
+  if (!k) return { feil: 'Fant ikke faget.' };
+  k.nn = !!verdi;
+  await chrome.storage.local.set({ kurs });
+  return { ok: true };
+}
+
+// Er nynorsk slått på for faget? tabId = en Canvas-fane malsiden kan leses fra.
+// Kan valget ikke avgjøres ennå (eldre fag, siden lot seg ikke lese), oppfører
+// utvidelsen seg som før 2.4, så ingen lærer mister nynorsken sin.
+async function nnPå(k, tabId) {
+  if (typeof k.nn === 'boolean') return k.nn;
+  if (!tabId) return true;
+  const side = await iKanvas(tabId, lesMalside, [k.url]).catch(() => null);
+  if (!side || side.feil) return true;
+  const på = side.rader.some(r => r.harNn);
+  await settNnValg(fagNøkkel(k), på);
+  k.nn = på;
+  return på;
+}
+
+// Fra popupen: avgjør eldre fag (uten valg) via den aktive Canvas-fanen, og
+// returner fagene med valget + faget i den aktive fanen.
+async function nnStatus() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const { kurs = [] } = await chrome.storage.local.get('kurs');
+  let opphav = '', vert = '';
+  try { const u = new URL(tab?.url || ''); opphav = u.origin; vert = u.hostname; } catch (e) { /* ikke en vanlig nettside */ }
+  if (/\.instructure\.com$/.test(vert)) {
+    for (const k of kurs) {
+      if (typeof k.nn === 'boolean') continue;
+      try { if (new URL(k.url).origin === opphav) await nnPå(k, tab.id); } catch (e) { /* ugyldig adresse – hopp over */ }
+    }
+  }
+  const nå = (await chrome.storage.local.get('kurs')).kurs || [];
+  const id = tab?.url?.match(/\/courses\/(\d+)/)?.[1];
+  return { kurs: nå, aktivNøkkel: id ? nøkkelFor(tab.url, id) : null };
+}
+
 chrome.commands.onCommand.addListener(async (command) => {
   if (command === 'sett-inn-mal') await settInnMal(false);
   if (command === 'sett-inn-mal-nynorsk') await settInnMal(true);
@@ -36,15 +96,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.action === 'oppdater-plan') {
-    oppdaterPlan(message.kursId).then(sendResponse);
+    oppdaterPlan(message.nøkkel).then(sendResponse);
     return true;
   }
   if (message.action === 'oppdater-nynorsk') {
-    oppdaterNynorsk(message.kursId).then(sendResponse);
+    oppdaterNynorsk(message.nøkkel).then(sendResponse);
     return true;
   }
   if (message.action === 'malside-handling') {
     malsideHandling(message, sender.tab?.id).then(sendResponse);
+    return true;
+  }
+  if (message.action === 'nn-status') {
+    nnStatus().then(sendResponse);
+    return true;
+  }
+  if (message.action === 'nn-sett') {
+    settNnValg(message.nøkkel, message.verdi).then(sendResponse);
     return true;
   }
   if (message.action === 'hent-kursnamn') {
@@ -863,9 +931,9 @@ async function framdrift(o) {
 }
 
 // Plan: hva vil skje? (vises i popupen før læreren bekrefter)
-async function oppdaterPlan(kursId) {
+async function oppdaterPlan(nøkkel) {
   const { kurs = [] } = await chrome.storage.local.get('kurs');
-  const k = kurs.find(x => x.kursId === kursId);
+  const k = finnFag(kurs, nøkkel);
   if (!k) return { feil: 'Fant ikke faget.' };
   const tab = await canvasFane(k.url);
   if (!tab) return { feil: 'Åpne en Canvas-side i denne fanen først (samme Canvas som malsiden).' };
@@ -881,17 +949,19 @@ const oppdateringPågår = new Set();
 // valg.tabId: Canvas-fanen jobben skal kjøre i (ellers den aktive fanen)
 // valg.melding: vis framdrift som melding i den fanen (malsiden / SpeedGrader)
 // valg.auto: startet av utvidelsen selv – bare sider som alt har Nynorsk-kolonne
-async function oppdaterNynorsk(kursId, valg = {}) {
-  if (oppdateringPågår.has(kursId)) return { feil: 'Oppdatering av nynorsk pågår allerede.', pågår: true };
-  oppdateringPågår.add(kursId);
-  try { return await oppdaterNynorskIndre(kursId, valg); }
-  finally { oppdateringPågår.delete(kursId); }
+// nøkkel = fagNøkkel (opphav|fagnummer)
+async function oppdaterNynorsk(nøkkel, valg = {}) {
+  if (oppdateringPågår.has(nøkkel)) return { feil: 'Oppdatering av nynorsk pågår allerede.', pågår: true };
+  oppdateringPågår.add(nøkkel);
+  try { return await oppdaterNynorskIndre(nøkkel, valg); }
+  finally { oppdateringPågår.delete(nøkkel); }
 }
 
-async function oppdaterNynorskIndre(kursId, valg) {
+async function oppdaterNynorskIndre(nøkkel, valg) {
   const { kurs = [] } = await chrome.storage.local.get('kurs');
-  const k = kurs.find(x => x.kursId === kursId);
+  const k = finnFag(kurs, nøkkel);
   if (!k) return { feil: 'Fant ikke faget.' };
+  const kursId = k.kursId;
   const tab = valg.tabId ? await chrome.tabs.get(valg.tabId).catch(() => null) : await canvasFane(k.url);
   if (!tab) return { feil: 'Åpne en Canvas-side i denne fanen først (samme Canvas som malsiden).' };
   const meld = async (o) => {
@@ -904,6 +974,19 @@ async function oppdaterNynorskIndre(kursId, valg) {
   if (valg.auto && !side.nnKolonne) return { ok: true, omsett: 0, ikkjeAktiv: true };
   const plan = planForRader(side.rader, valg);
   if (!plan.omset.length) {
+    // Ingen maler å oversette, men siden mangler Nynorsk-kolonnen og læreren har bedt om
+    // den («Legg til Nynorsk-kolonnen …»): legg den inn likevel. Før 2.4 kom kolonnen bare
+    // sammen med en oversettelse – på en ny malside med tomme bokmålsceller skjedde da
+    // ingenting (sett i beta 27.11.2026). Automatikken (valg.auto) legger aldri inn kolonnen.
+    if (!side.nnKolonne && !valg.auto) {
+      const skrive = await iKanvas(tab.id, skrivMalside, [k.url, side.oppdatert, {}]);
+      if (!skrive?.ok) {
+        await meld({ ferdig: true, ok: false, tekst: '⚠ ' + (skrive?.feil || 'Kunne ikke legge inn Nynorsk-kolonnen.') });
+        return { feil: skrive?.feil || 'Kunne ikke legge inn Nynorsk-kolonnen.' };
+      }
+      await meld({ ferdig: true, ok: true, tekst: '✓ Nynorsk-kolonnen er lagt inn. Ingen maler å oversette ennå – skriv bokmål og lagre siden, så oversettes den.' });
+      return { ok: true, omsett: 0, kolonne: true };
+    }
     // Siden har Nynorsk-kolonne, men veiledningsboksen mangler/er gammel: legg den inn
     if (side.nnKolonne && !side.rettleiingOk) await iKanvas(tab.id, skrivMalside, [k.url, side.oppdatert, {}]);
     await framdrift({ kursId, ferdig: true, ok: true, tekst: 'Alt er oppdatert – ingenting å oversette.' });
@@ -1052,22 +1135,26 @@ const STIL_SEKSJON = 'background-color: #e8eef5; font-weight: bold; padding: 8px
 const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const seksjonNamn = (l) => l == null ? 'Andre moduler' : `Leksjon ${Math.floor((l - 1) / 15) * 15 + 1}–${Math.floor((l - 1) / 15) * 15 + 15}`;
 
-function lagMalsideHtml(innleveringar) {
+// medNn: med Nynorsk-kolonne (24/38/38 %) eller bare Tittel | Bokmål (30/70 %).
+// Nye fag har nynorsk av (2.4); kolonnen legges inn når læreren slår det på
+// (skrivMalside legger den rett etter Bokmål og setter breiddene 24/38/38).
+function lagMalsideHtml(innleveringar, medNn = false) {
+  const b = medNn ? [24, 38, 38] : [30, 70];
   let rader = '';
   let forrige = null;
   for (const inn of innleveringar) {
     const seksjon = seksjonNamn(inn.leksjon);
     if (seksjon !== forrige) {
-      rader += `<tr data-mal-seksjon="1"><td colspan="3" style="${STIL_SEKSJON}">${escHtml(seksjon)}</td></tr>`;
+      rader += `<tr data-mal-seksjon="1"><td colspan="${b.length}" style="${STIL_SEKSJON}">${escHtml(seksjon)}</td></tr>`;
       forrige = seksjon;
     }
-    rader += `<tr><td style="${STIL_TD} width: 24%;" data-oppgave-id="${escHtml(inn.id)}"><a href="${escHtml(inn.url)}">${escHtml(inn.navn)}</a></td>` +
-      `<td style="${STIL_TD} width: 38%;"></td><td style="${STIL_TD} width: 38%;"></td></tr>`;
+    rader += `<tr><td style="${STIL_TD} width: ${b[0]}%;" data-oppgave-id="${escHtml(inn.id)}"><a href="${escHtml(inn.url)}">${escHtml(inn.navn)}</a></td>` +
+      b.slice(1).map(w => `<td style="${STIL_TD} width: ${w}%;"></td>`).join('') + '</tr>';
   }
   return RETTLEIING_HTML +
     '<table style="width: 100%; border-collapse: collapse; border: 1px solid #cccccc;" border="1" cellspacing="4" cellpadding="4">' +
-    `<thead><tr><th style="${STIL_TH} width: 24%;">Tittel innlevering</th><th style="${STIL_TH} width: 38%;">Bokmål</th>` +
-    `<th style="${STIL_TH} width: 38%;">Nynorsk</th></tr></thead><tbody>${rader}</tbody></table>`;
+    `<thead><tr><th style="${STIL_TH} width: ${b[0]}%;">Tittel innlevering</th><th style="${STIL_TH} width: ${b[1]}%;">Bokmål</th>` +
+    (medNn ? `<th style="${STIL_TH} width: 38%;">Nynorsk</th>` : '') + `</tr></thead><tbody>${rader}</tbody></table>`;
 }
 
 // Kjører i Canvas-fanen: oppretter upublisert side, returnerer adressen
@@ -1207,14 +1294,14 @@ async function malsidePlan(utfør) {
   if (!info.innleveringar.length) return { feil: 'Fant ingen innleveringer i modulene i dette faget.' };
 
   const { kurs = [] } = await chrome.storage.local.get('kurs');
-  const k = kurs.find(x => x.kursId === kursId);
+  const k = finnFag(kurs, nøkkelFor(tab.url, kursId));  // samme Canvas (beta/live) og samme fag
   const tittel = `Maler tilbakemeldinger – ${info.lærar} – ${info.kursnamn}`;
 
   if (!k) {
     if (!utfør) return { plan: { ny: true, tittel, antal: info.innleveringar.length } };
     const laga = await iKanvas(tab.id, opprettMalside, [kursId, tittel, lagMalsideHtml(info.innleveringar)]);
     if (!laga?.url) return { feil: laga?.feil || 'Kunne ikke lage siden.' };
-    kurs.push({ kursId, url: laga.url, namn: info.kursnamn });
+    kurs.push({ kursId, url: laga.url, namn: info.kursnamn, nn: false });
     await chrome.storage.local.set({ kurs });
     await chrome.tabs.update(tab.id, { url: laga.url });
     return { ok: true, ny: true, tittel, antal: info.innleveringar.length };
@@ -1251,11 +1338,13 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   if (!k) return;
   // Etter adresseendring: gi Canvas et øyeblikk til å bli ferdig med visningen
   if (info.url && info.status !== 'complete') await new Promise(r => setTimeout(r, 1500));
+  // Nynorsk av for faget: ingen verktøylinje og ingen automatisk oversettelse
+  if (!(await nnPå(k, tabId))) return;
   // Automatisk oppdatering høyst én gang per 5 s per fane (vår egen omlasting
   // etter skriving kommer innenfor den tiden og går rett til verktøylinja)
   if (Date.now() - (sistAuto.get(tabId) || 0) >= 5000) {
     sistAuto.set(tabId, Date.now());
-    const res = await oppdaterNynorsk(k.kursId, { tabId, melding: true, auto: true });
+    const res = await oppdaterNynorsk(fagNøkkel(k), { tabId, melding: true, auto: true });
     if (res.ok && res.omsett > 0) { lastMalsidePåNytt(tabId, k, 2500, res.rader); return; }
   }
   await visVerktøy(tabId, k);
@@ -1280,7 +1369,7 @@ async function visVerktøy(tabId, k) {
   if (!side || side.feil) return;
   const r = side.rader;
   const status = {
-    kursId: k.kursId,
+    nøkkel: fagNøkkel(k),
     nnKolonne: side.nnKolonne,
     ledetekst: side.lt,
     standard: STANDARD_LEDETEKST,
@@ -1326,7 +1415,7 @@ function teiknVerktøy(status) {
       'td:hover > .mal-rad-knapp,.mal-rad-knapp:focus{opacity:1}';
     document.head.appendChild(st);
   }
-  const send = (melding) => chrome.runtime.sendMessage({ action: 'malside-handling', kursId: status.kursId, ...melding });
+  const send = (melding) => chrome.runtime.sendMessage({ action: 'malside-handling', nøkkel: status.nøkkel, ...melding });
   const boks = document.createElement('div');
   boks.id = 'mal-verktoy';
   const el = (tag, attr = {}, tekst) => {
@@ -1457,8 +1546,9 @@ function teiknVerktøy(status) {
 // Handlinger fra verktøylinja på malsiden
 async function malsideHandling(melding, tabId) {
   const { kurs = [] } = await chrome.storage.local.get('kurs');
-  const k = kurs.find(x => x.kursId === melding.kursId);
+  const k = finnFag(kurs, melding.nøkkel);
   if (!k || !tabId) return { feil: 'Fant ikke faget.' };
+  if (!(await nnPå(k, tabId))) return { feil: 'Nynorsk er slått av for dette faget.' };
   let res;
   if (melding.type === 'ledetekst') {
     const side = await iKanvas(tabId, lesMalside, [k.url]);
@@ -1467,11 +1557,11 @@ async function malsideHandling(melding, tabId) {
     await visMelding(tabId, res?.ok ? '✓ Ledeteksten er lagret for malsiden.' : '⚠ ' + (res?.feil || 'Lagringen feilet.'),
       res?.ok ? 'ok' : 'feil', 2500);
   } else if (melding.type === 'alle') {
-    res = await oppdaterNynorsk(k.kursId, { tabId, melding: true, modus: 'alle', taMedHand: !!melding.taMedHand });
+    res = await oppdaterNynorsk(fagNøkkel(k), { tabId, melding: true, modus: 'alle', taMedHand: !!melding.taMedHand });
   } else if (melding.type === 'rad') {
-    res = await oppdaterNynorsk(k.kursId, { tabId, melding: true, rader: [melding.rad] });
+    res = await oppdaterNynorsk(fagNøkkel(k), { tabId, melding: true, rader: [melding.rad] });
   } else if (melding.type === 'kolonne') {
-    res = await oppdaterNynorsk(k.kursId, { tabId, melding: true });
+    res = await oppdaterNynorsk(fagNøkkel(k), { tabId, melding: true });
   }
   if (res?.ok) {
     sistAuto.set(tabId, Date.now());
@@ -1503,8 +1593,12 @@ async function settInnMal(nynorsk = false) {
 
     // Finn rett mal-URL for dette kurset
     const storage = await chrome.storage.local.get('kurs');
-    const kurs = (storage.kurs || []).find(k => k.kursId === aktivtKursId);
+    const kurs = finnFag(storage.kurs || [], nøkkelFor(tab.url, aktivtKursId));  // beta og live er ulike fag
     if (!kurs) return await feilmelding(tabId, 'Ingen malside er lagret for dette faget. Legg den til i utvidelsen.');
+    // Hurtigtasten for nynorsk kan ikke fjernes underveis (Chrome) – gi beskjed i stedet
+    if (nynorsk && !(await nnPå(kurs, tabId))) {
+      return await feilmelding(tabId, 'Nynorsk er slått av for dette faget. Slå på bryteren «Nynorsk» ved faget i utvidelsen (ikonet oppe til høyre).');
+    }
 
     const info = await hentElevinfo(tabId);
     if (!info?.fornavn) return await feilmelding(tabId, 'Fant ikke elevnavnet');
@@ -1518,7 +1612,7 @@ async function settInnMal(nynorsk = false) {
       // Malsiden har Nynorsk-kolonne, men denne malen mangler nynorsk eller bokmål
       // er endret: oppdater malsiden først (varsel vises), og sett inn derfra.
       await visMelding(tabId, '🔄 Malsiden er endret – oppdaterer nynorsk før innsetting …', 'info', 0);
-      const opp = await oppdaterNynorsk(aktivtKursId, { tabId, melding: true, auto: true });
+      const opp = await oppdaterNynorsk(fagNøkkel(kurs), { tabId, melding: true, auto: true });
       if (opp.ok) {
         const ny = await hentMal(tabId, kurs.url, info.tittel, info.csrfToken, oppgaveId);
         if (ny?.nnGyldig) malRes = ny;

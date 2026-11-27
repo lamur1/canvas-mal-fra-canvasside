@@ -243,14 +243,16 @@ function dataRader(tabell) {
     .filter(tr => !tr.hasAttribute('data-mal-seksjon') && cellerIRad(tr).length >= 2);
 }
 
-var RETTLEIING_VERSJON = '7';
+// 8 (2.4): nynorsk er valgfritt og slås på per fag i utvidelsen
+var RETTLEIING_VERSJON = '8';
 var RETTLEIING_HTML =
   `<div data-mal-rettleiing="${RETTLEIING_VERSJON}" style="border: 1px solid #b6d4ea; background-color: #f0f7fb; ` +
   'border-radius: 6px; padding: 12px 16px; margin-bottom: 16px; font-size: 12pt; line-height: 1.5;">' +
   '<p style="margin: 0 0 6px 0;"><strong>📋 Malside for Chrome-utvidelsen «Canvas – Sett inn mal»</strong></p>' +
-  '<p style="margin: 0 0 6px 0;">Utvidelsen henter malene herfra og setter dem inn i SpeedGrader. Bokmål er fasit – nynorsken ' +
-  'lages av utvidelsen med Microsoft 365 Copilot. Med utvidelsen installert ser du en verktøylinje over tabellen med status, ' +
-  'ledetekst og «Oversett alle på nytt».</p>' +
+  '<p style="margin: 0 0 6px 0;">Utvidelsen henter malene herfra og setter dem inn i SpeedGrader. Bokmål er fasit.</p>' +
+  '<p style="margin: 0 0 6px 0;"><strong>Nynorsk er valgfritt.</strong> Slår du på bryteren «Nynorsk» ved faget i utvidelsen, lager ' +
+  'utvidelsen nynorsken med Microsoft 365 Copilot, og du ser en verktøylinje over tabellen med status, ledetekst og ' +
+  '«Oversett alle på nytt». De fleste punktene under gjelder nynorsk.</p>' +
   '<ul style="margin: 0; padding-left: 20px;">' +
   '<li><strong>Én mal:</strong> Endrer du teksten i Bokmål-cellen og lagrer siden, oversetter utvidelsen malen til nynorsk. ' +
   'Bilder, film og formatering blir med. @fornavn byttes ut med elevens fornavn.</li>' +
