@@ -9,6 +9,32 @@ const COPILOT_URL = 'https://m365.cloud.microsoft/chat';
 const COPILOT_VERTAR = ['https://m365.cloud.microsoft/', 'https://copilot.cloud.microsoft/'];
 const erCopilotAdresse = (u) => !!u && COPILOT_VERTAR.some(v => u.startsWith(v));
 
+// Adressen en NY chat åpnes på: den Copilot-adressen lærerens konto sist havnet på
+// (copilotVert), ellers m365. Sparer omveien via videresending for kontoer som
+// alltid sendes til copilot.cloud.microsoft.
+async function nyChatUrl() {
+  const { copilotVert } = await chrome.storage.local.get('copilotVert');
+  return COPILOT_VERTAR.includes(copilotVert + '/') ? copilotVert + '/chat' : COPILOT_URL;
+}
+
+// Venter til fanen er FREMME i Copilot (Copilot-adresse + ferdig lastet).
+// Noen kontoer (sett 2.12.2026, konto fra før skolen gikk over til Office 365)
+// går en kort, automatisk omvei innom login.microsoftonline.com ved hver
+// innlasting. Fanen er da «ferdig lastet» på innloggingssiden et øyeblikk før den
+// havner i Copilot – kjørte utvidelsen der, ble det tolket som «ikke innlogget».
+// Returnerer true når fanen er i Copilot, false etter maksMs (står den fortsatt
+// på innloggingssiden da, er læreren faktisk logget ut).
+async function ventPåCopilot(tabId, maksMs) {
+  const slutt = Date.now() + maksMs;
+  while (Date.now() < slutt) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t) return false;
+    if (erCopilotAdresse(t.url) && t.status === 'complete') return true;
+    await new Promise(r => setTimeout(r, 300));
+  }
+  return false;
+}
+
 // ─── HVILKET FAG? (2.4) ──────────────────────────────────────────────────────
 // Et fag kjennes igjen på adresse + fagnummer, ikke bare nummeret: beta er en kopi
 // av live, så fag 571 i beta har samme nummer som 571 i live. Før 2.4 trodde
@@ -574,13 +600,18 @@ const FERSK_MS = 4 * 60 * 1000;  // under dette: bruk fanen uten omlasting
 const sti = (u) => { try { const x = new URL(u); return x.origin + x.pathname; } catch (e) { return ''; } };
 
 // Laster en adresse i fanen (vist eller ikke) og venter på ny innlasting
+// Venter også gjennom en ev. innloggingsomvei (ventPåCopilot). Havner fanen ikke
+// i Copilot, returneres likevel true når siden lastet – køyrIFane melder da
+// «ikke innlogget» med adressen fanen står på.
 async function lastInn(tabId, url, vis) {
   const lasting = ventPåNyLasting(tabId, 30000);
   await chrome.tabs.update(tabId, vis ? { url, active: true } : { url });
-  return lasting;
+  if (!(await lasting)) return false;
+  await ventPåCopilot(tabId, 20000);
+  return true;
 }
 
-async function køyrIFane(tabId, prompt, berreLes = false) {
+async function køyrIFane(tabId, prompt, berreLes = false, nyttForsøk = true) {
   try {
     const r = await chrome.scripting.executeScript({
       target: { tabId },
@@ -592,6 +623,12 @@ async function køyrIFane(tabId, prompt, berreLes = false) {
   } catch (e) {
     // Typisk: fanen ble sendt videre til Microsofts innlogging
     const nå = await chrome.tabs.get(tabId).catch(() => null);
+    // Sikkerhetsnett: står fanen på innloggingssiden, kan det være den automatiske
+    // omveien (se ventPåCopilot). Skriptet ble ikke kjørt, så ingenting er sendt –
+    // vent på Copilot og prøv én gang til.
+    if (nyttForsøk && nå?.url && !erCopilotAdresse(nå.url) && (await ventPåCopilot(tabId, 8000))) {
+      return køyrIFane(tabId, prompt, berreLes, false);
+    }
     // Adressen (uten spørredel) står i meldingen, så feilsøking ikke må gjette
     return nå?.url && !erCopilotAdresse(nå.url)
       ? { feil: `Du er ikke innlogget i Copilot (fanen havnet på ${new URL(nå.url).host}). Logg inn med skolekontoen i Copilot-fanen og prøv igjen.`, steg: 'innlogging' }
@@ -628,13 +665,14 @@ async function køyrCopilot(prompt, tilbakeTabId, ltHash) {
 async function køyrCopilotIndre(prompt, tilbakeTabId, ltHash) {
   const { copilotChat } = await chrome.storage.local.get('copilotChat');
   const brukLagra = !!(copilotChat?.url && copilotChat.antal < MAKS_PER_CHAT && copilotChat.lt === ltHash);
-  let mål = brukLagra ? copilotChat.url : COPILOT_URL;
+  let mål = brukLagra ? copilotChat.url : await nyChatUrl();
   let iNyChat = !brukLagra;
 
   let tab = await finnCopilotFane();
   if (!tab) {
-    tab = await chrome.tabs.create({ url: COPILOT_URL, active: false, pinned: true });
+    tab = await chrome.tabs.create({ url: await nyChatUrl(), active: false, pinned: true });
     await ventPåLasting(tab.id, 30000);
+    await ventPåCopilot(tab.id, 20000);  // ev. innloggingsomvei
   }
   await chrome.storage.local.set({ copilotTabId: tab.id });
 
@@ -666,7 +704,7 @@ async function køyrCopilotIndre(prompt, tilbakeTabId, ltHash) {
   if (brukLagra && ['felt', 'lasting'].includes(res.steg)) {
     // Den faste chatten kan være slettet: prøv en ny chat (fortsatt bak)
     await chrome.storage.local.remove('copilotChat');
-    mål = COPILOT_URL;
+    mål = await nyChatUrl();
     iNyChat = true;
     res = await forsøk(false);
     loggForsøk('Forsøk bak i ny chat', res);
@@ -694,6 +732,8 @@ async function køyrCopilotIndre(prompt, tilbakeTabId, ltHash) {
   // Husk den faste chatten (adressen får chat-ID etter første sending)
   const nå = await chrome.tabs.get(tab.id).catch(() => null);
   const url = sti(nå?.url || '');
+  // Husk hvilken Copilot-adresse kontoen havner på (se nyChatUrl)
+  if (erCopilotAdresse(nå?.url)) await chrome.storage.local.set({ copilotVert: new URL(nå.url).origin });
   if (/\/chat\/conversation\//.test(url)) {
     const antal = !iNyChat && url === copilotChat?.url ? copilotChat.antal + 1 : 1;
     await chrome.storage.local.set({ copilotChat: { url, lt: ltHash, antal, sist: Date.now() } });
