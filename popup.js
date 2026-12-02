@@ -169,18 +169,51 @@ async function kopierUrl(url, knapp) {
 // Erstatter confirm(): nettleserens egen dialog vises ikke alltid i en utvidelses-
 // popup (sett i Chrome 26.10.2026 – malsiden ble laget uten spørsmål). Boksen står
 // under «Lagrede fag» og venter på «Ja» eller «Avbryt».
-function spør(tekst, jaTekst) {
+// valg (2.12.2026): avkrysninger i boksen – [{ id, tekst, hint, på, avHvis }].
+// avHvis = id til et annet valg som, når det er krysset av, gjør dette valget
+// utilgjengelig. Med valg svarer spør() med { id: true/false, … } eller false.
+function spør(tekst, jaTekst, valg = []) {
   const boks = document.getElementById('bekreft');
   const ja = document.getElementById('bekreft-ja');
   const nei = document.getElementById('bekreft-nei');
   document.getElementById('bekreft-tekst').textContent = tekst;
+  const valgBoks = document.getElementById('bekreft-valg');
+  valgBoks.textContent = '';
+  const bokser = {};
+  for (const v of valg) {
+    const lab = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = !!v.på;
+    bokser[v.id] = cb;
+    const tekstEl = document.createElement('span');
+    tekstEl.textContent = v.tekst;
+    if (v.hint) {
+      const h = document.createElement('span');
+      h.className = 'hint';
+      h.textContent = v.hint;
+      tekstEl.appendChild(h);
+    }
+    lab.append(cb, tekstEl);
+    valgBoks.appendChild(lab);
+  }
+  const oppdaterAv = () => valg.filter(v => v.avHvis && bokser[v.avHvis]).forEach((v) => {
+    const av = bokser[v.avHvis].checked;
+    bokser[v.id].disabled = av;
+    if (av) bokser[v.id].checked = false;
+    bokser[v.id].parentElement.classList.toggle('av', av);
+  });
+  Object.values(bokser).forEach(cb => cb.addEventListener('change', oppdaterAv));
+  oppdaterAv();
   ja.textContent = jaTekst;
   boks.style.display = 'block';
   boks.scrollIntoView({ block: 'nearest' });
   nei.focus();
   return new Promise((svar) => {
     const ferdig = (v) => { boks.style.display = 'none'; ja.onclick = nei.onclick = null; svar(v); };
-    ja.onclick = () => ferdig(true);
+    ja.onclick = () => ferdig(valg.length
+      ? Object.fromEntries(Object.entries(bokser).map(([id, cb]) => [id, cb.checked]))
+      : true);
     nei.onclick = () => ferdig(false);
   });
 }
@@ -196,37 +229,63 @@ document.getElementById('lag-malside').addEventListener('click', async () => {
   if (!r?.plan) { el.style.color = 'red'; el.textContent = '⚠ ' + (r?.feil || 'Ukjent feil'); return; }
   const p = r.plan;
   let spørsmål;
+  const valg = [];
+  // Selvrettende quizer (2.12.2026): av som standard, huskes per fag
+  const quizValg = (på, n) => ({
+    id: 'medQuiz', tekst: 'Ta med selvrettende quizer', på,
+    hint: n ? `${n} quizer har bare flervalg o.l. og trenger sjelden tilbakemelding. Quizer med åpne spørsmål får alltid rad.`
+      : 'Quizer med åpne spørsmål får alltid rad.'
+  });
   if (p.ny) {
-    spørsmål = `Lage ny malside «${p.tittel}» med ${p.antal} innleveringer fra modulene?\n\n` +
-      'Siden blir upublisert (bare lærere ser den) og legges til i utvidelsen.';
-  } else if (p.endringar === undefined) {
+    spørsmål = `Lage ny malside «${p.tittel}» med ${p.antal - p.sr} innleveringer fra modulene` +
+      (p.sr ? ` (+ ${p.sr} selvrettende quizer hvis du krysser av)?` : '?') +
+      '\n\nSiden blir upublisert (bare lærere ser den) og legges til i utvidelsen.';
+    valg.push({ id: 'nn', tekst: 'Nynorsk-kolonne', på: false,
+      hint: 'For trinn som får tilbakemelding på nynorsk. Kan slås på senere med bryteren ved faget.' });
+    if (p.sr) valg.push(quizValg(false, p.sr));
+  } else if (p.endringar === undefined || p.tal?.høgder === undefined) {
     // Svar fra en eldre bakgrunnsdel (Chrome har ikke lastet utvidelsen helt på nytt)
     el.style.color = 'red';
     el.textContent = '⚠ Utvidelsen er ikke lastet helt på nytt – klikk ↻ på utvidelsen i chrome://extensions og prøv igjen.';
-    return;
-  } else if (!p.endringar) {
-    el.style.color = 'green';
-    el.textContent = `✓ Malsiden for «${p.namn}» er i takt med modulene (${p.antal} innleveringer).`;
     return;
   } else {
     const t = p.tal;
     const linjer = [
       t.nye && `· ${t.nye} nye innleveringer legges til på riktig plass`,
+      t.nyeSr && `· ${t.nyeSr} selvrettende quizer har ingen rad – legges til bare hvis du krysser av under`,
       t.omdøypt && `· ${t.omdøypt} oppgaver har fått nytt navn – tittelen oppdateres`,
       t.kopla && `· ${t.kopla} rader kobles til oppgaven sin (lenke)`,
       t.borte && `· ${t.borte} oppgaver finnes ikke lenger i modulene – raden merkes ⚠ (slettes ikke)`,
-      t.tilbake && `· ${t.tilbake} oppgaver er tilbake i modulene – ⚠-merket fjernes`
-    ].filter(Boolean).join('\n');
-    spørsmål = `Oppdatere malsiden for «${p.namn}» fra modulene?\n\n${linjer}\n\nBokmål og nynorsk røres ikke.`;
+      t.tilbake && `· ${t.tilbake} oppgaver er tilbake i modulene – ⚠-merket fjernes`,
+      t.høgder && `· Fast høyde fjernes i ${t.høgder} rader – radene blir like høye som innholdet`,
+      t.justert && `· Innholdet justeres øverst til venstre i ${t.justert} rader`
+    ].filter(Boolean);
+    if (!linjer.length && !t.tommeSr) {
+      el.style.color = 'green';
+      el.textContent = `✓ Malsiden for «${p.namn}» er i takt med modulene (${p.antal} innleveringer).`;
+      return;
+    }
+    spørsmål = `Oppdatere malsiden for «${p.namn}» fra modulene?\n\n` +
+      (linjer.length ? linjer.join('\n') : '· Ingen nye innleveringer') +
+      '\n\nBokmål og nynorsk røres ikke.';
+    if (t.nyeSr || p.medQuiz || t.tommeSr) valg.push(quizValg(p.medQuiz, 0));
+    if (t.tommeSr) valg.push({ id: 'ryddQuiz', tekst: `Fjern ${t.tommeSr} tomme rader for selvrettende quizer`, på: false,
+      hint: 'Bare rader uten tekst i noen kolonne. Kan angres i sidens versjonshistorikk i Canvas.', avHvis: 'medQuiz' });
   }
   el.textContent = '';
-  if (!(await spør(spørsmål, p.ny ? 'Lag siden' : 'Oppdater'))) { el.textContent = 'Avbrutt – ingenting er endret.'; return; }
+  const svar = await spør(spørsmål, p.ny ? 'Lag siden' : 'Oppdater', valg);
+  if (!svar) { el.textContent = 'Avbrutt – ingenting er endret.'; return; }
   el.innerHTML = '<span class="spinner"></span>' + (p.ny ? 'Lager malsiden…' : 'Oppdaterer malsiden…');
-  const res = await chrome.runtime.sendMessage({ action: 'malside-lag' });
+  const res = await chrome.runtime.sendMessage({ action: 'malside-lag', valg: svar === true ? {} : svar });
   if (!res?.ok) { el.style.color = 'red'; el.textContent = '⚠ ' + (res?.feil || 'Ukjent feil'); return; }
   el.style.color = 'green';
-  el.textContent = res.ny ? `✓ Malsiden er laget med ${res.antal} innleveringer og åpnet i fanen.`
-    : `✓ Malsiden er oppdatert fra modulene.`;
+  if (res.ny) el.textContent = `✓ Malsiden er laget med ${res.antal} innleveringer og åpnet i fanen.`;
+  else if (!res.endringar) el.textContent = '✓ Ingenting å endre – malsiden er uendret.';
+  else {
+    const t = res.tal || {};
+    el.textContent = '✓ Malsiden er oppdatert fra modulene' +
+      (t.fjerna ? ` – ${t.fjerna} tomme quiz-rader fjernet` : '') + '.';
+  }
   lastKursliste();
 });
 

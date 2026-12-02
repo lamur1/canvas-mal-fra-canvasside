@@ -311,10 +311,18 @@ function tittelTekst(celle) {
   return normTittel(k.textContent);
 }
 
+// Lenke til en oppgave i DETTE faget vinner over data-oppgave-id: ved kurskopi
+// skriver Canvas om lenkene på siden til de nye oppgavene, men ikke data-oppgave-id
+// (som da peker på oppgaven i det gamle faget). Uten dette ble alle rader på en
+// kopiert malside merket ⚠ og alle innleveringer lagt inn på nytt (2.12.2026).
 function oppgaveIdFor(celle) {
   if (!celle) return '';
+  const a = celle.querySelector('a[href*="/assignments/"]');
+  const href = a?.getAttribute('href') || '';
+  const kurs = (location.pathname.match(/\/courses\/(\d+)/) || [])[1];
+  const iFaget = href.match(/\/courses\/(\d+)\/assignments\/(\d+)/);
+  if (iFaget && kurs && iFaget[1] === kurs) return iFaget[2];
   const d = celle.getAttribute('data-oppgave-id');
   if (d) return d;
-  const a = celle.querySelector('a[href*="/assignments/"]');
-  return (a?.getAttribute('href') || '').match(/\/assignments\/(\d+)/)?.[1] || '';
+  return href.match(/\/assignments\/(\d+)/)?.[1] || '';
 }

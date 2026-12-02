@@ -118,7 +118,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.action === 'malside-lag') {
-    malsidePlan(true).then(sendResponse);
+    malsidePlan(true, message.valg || {}).then(sendResponse);
     return true;
   }
   if (message.action === 'oppdater-plan') {
@@ -1162,8 +1162,43 @@ async function lesInnleveringar(kursId) {
           : it.type === 'Discussion' ? viaDisk.get(it.content_id) : null;
         if (!a || sett.has(a.id)) continue;
         sett.add(a.id);
-        ut.push({ id: String(a.id), navn: a.name.trim(), url: a.html_url, leksjon: nr ? +nr : null });
+        ut.push({ id: String(a.id), navn: a.name.trim(), url: a.html_url, leksjon: nr ? +nr : null, _a: a });
       }
+    }
+
+    // Selvrettende quiz? (2.12.2026) sr: true = bare automatisk rettede spørsmål,
+    // false = har åpne spørsmål (langsvar/filopplasting – læreren gir tilbakemelding),
+    // null = ikke quiz, eller spørsmålene kunne ikke leses (raden beholdes da alltid).
+    // Klassisk quiz: spørsmålstypene står i quizlista (ett kall). New Quizzes: ett kall
+    // per quiz, fem om gangen. Stimulus (lesetekst) er ikke et spørsmål. En quiz uten
+    // spørsmål eller med spørsmålsbank regnes som ukjent.
+    const MAN_KLASSISK = ['essay_question', 'file_upload_question'];
+    const MAN_NY = ['essay', 'file-upload'];
+    const klassiske = ut.some(i => i._a.quiz_id)
+      ? new Map((await hentAlle(`/api/v1/courses/${kursId}/quizzes?per_page=100`).catch(() => []))
+        .map(q => [q.id, q.question_types || []]))
+      : new Map();
+    const lesNy = async (i) => {
+      try {
+        const r = await fetch(`/api/quiz/v1/courses/${kursId}/quizzes/${i._a.id}/items`, { headers: { Accept: 'application/json' } });
+        if (!r.ok) return null;
+        const sp = (await r.json()).filter(x => x.entry_type !== 'Stimulus');
+        if (!sp.length || sp.some(x => x.entry_type !== 'Item' || !x.entry?.interaction_type_slug)) return null;
+        return !sp.some(x => MAN_NY.includes(x.entry.interaction_type_slug));
+      } catch (e) { return null; }
+    };
+    const nye = ut.filter(i => i._a.is_quiz_lti_assignment);
+    for (let i = 0; i < nye.length; i += 5) {
+      const svar = await Promise.all(nye.slice(i, i + 5).map(lesNy));
+      svar.forEach((v, j) => { nye[i + j].sr = v; });
+    }
+    for (const i of ut) {
+      if (i._a.quiz_id) {
+        const typer = klassiske.get(i._a.quiz_id);
+        i.sr = typer?.length ? !typer.some(t => MAN_KLASSISK.includes(t)) : null;
+      }
+      if (i.sr === undefined) i.sr = null;
+      delete i._a;
     }
     return { kursnamn: kurs.name, lærar: meg.name, innleveringar: ut };
   } catch (e) { return { feil: 'Kunne ikke lese modulene: ' + e.message }; }
@@ -1219,7 +1254,10 @@ async function opprettMalside(kursId, tittel, body) {
 // · innlevering uten rad: ny rad etter nærmeste foregående innlevering
 // · rad med ID som ikke lenger finnes i modulene: merkes ⚠ (slettes aldri)
 // Bokmål, nynorsk og andre kolonner røres ikke.
-async function synkInnleveringar(malUrl, alle, skriv, lestVed) {
+// valg (2.12.2026): medQuiz = selvrettende quizer får rad; ryddQuiz = fjern tomme
+// rader for selvrettende quizer. Faste høyder (Canvas' editor skriver dem når
+// tabellen dras i) fjernes alltid – raden blir da like høy som innholdet.
+async function synkInnleveringar(malUrl, alle, skriv, lestVed, valg = {}) {
   try {
     const m = malUrl.match(/\/courses\/(\d+)\/pages\/([^/?#]+)/);
     const url = `/api/v1/courses/${m[1]}/pages/${m[2]}`;
@@ -1236,7 +1274,8 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed) {
       const id = oppgaveIdFor(c);
       if (id) viaId.set(id, tr); else viaNamn.set(tittelTekst(c), tr);
     });
-    const tal = { nye: 0, omdøypt: 0, kopla: 0, borte: 0, tilbake: 0 };
+    const tal = { nye: 0, nyeSr: 0, omdøypt: 0, kopla: 0, borte: 0, tilbake: 0, høgder: 0, tommeSr: 0, fjerna: 0 };
+    const srIds = new Set(alle.filter(i => i.sr === true).map(i => i.id));
     const iModular = new Set(alle.map(i => i.id));
     const radFor = new Map();   // innlevering-ID → rad (til plassering av nye)
     const mønster = rader[0];
@@ -1256,6 +1295,8 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed) {
       let tr = viaId.get(inn.id);
       if (tr) {
         const c = cellerIRad(tr)[kol.tittel];
+        // Utdatert ID-merke (kurskopi): rettes når siden likevel lagres
+        if (skriv && c.hasAttribute('data-oppgave-id') && c.getAttribute('data-oppgave-id') !== inn.id) c.setAttribute('data-oppgave-id', inn.id);
         if (tittelTekst(c) !== normTittel(inn.navn)) {
           tal.omdøypt++;
           if (skriv) lenkje(c, inn).textContent = inn.navn;
@@ -1265,14 +1306,20 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed) {
         tal.kopla++;
         if (skriv) { const c = cellerIRad(tr)[kol.tittel]; c.setAttribute('data-oppgave-id', inn.id); lenkje(c, inn); }
       } else {
-        tal.nye++;
-        if (skriv) {
+        // Selvrettende quiz uten rad: legges bare til når læreren har valgt det
+        const sr = srIds.has(inn.id);
+        if (sr) tal.nyeSr++; else tal.nye++;
+        if (skriv && (!sr || valg.medQuiz)) {
           tr = doc.createElement('tr');
           for (let k = 0; k < antalKol; k++) {
             const mal = mønster ? cellerIRad(mønster)[k] : null;
             const td = mal ? mal.cloneNode(false) : doc.createElement('td');
             td.removeAttribute('data-bm');
             td.removeAttribute('data-oppgave-id');
+            // Fast høyde arves ikke: Canvas' editor skriver «height: 505px» o.l. på
+            // cellene når læreren drar i tabellen. Kopiert inn i nye, tomme rader
+            // ble hver rad en halv skjerm høy (malside 571, 2.12.2026).
+            if (mal) td.style.removeProperty('height');
             if (!mal) td.setAttribute('style', 'padding: 8px 12px; vertical-align: top; border: 1px solid #cccccc;');
             tr.appendChild(td);
           }
@@ -1284,7 +1331,13 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed) {
           c.appendChild(a);
           let forrige = null;
           for (let i = j - 1; i >= 0 && !forrige; i--) forrige = radFor.get(alle[i].id) || null;
+          // Ingen tidligere innlevering med rad (f.eks. de første leksjonene på en
+          // side der bare senere leksjoner hadde rad): sett raden FORAN nærmeste
+          // senere innlevering som har rad – før havnet den nederst (571, 2.12.2026)
+          let neste = null;
+          if (!forrige) for (let i = j + 1; i < alle.length && !neste; i++) neste = viaId.get(alle[i].id) || null;
           if (forrige) forrige.after(tr);
+          else if (neste) neste.before(tr);
           else (tabell.querySelector('tbody') || tabell).appendChild(tr);
         }
       }
@@ -1310,7 +1363,42 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed) {
       }
     });
 
-    const endringar = tal.nye + tal.omdøypt + tal.kopla + tal.borte + tal.tilbake;
+    // Tomme rader for selvrettende quizer (bare rader koblet med oppgave-ID; tom =
+    // ingen tekst og ingen bilder/film i noen kolonne etter tittelen). Fjernes til
+    // sist, så plasseringen av nye rader over ikke påvirkes.
+    const MEDIA = 'img,iframe,video,audio,object,embed';
+    const tom = (c) => !c.textContent.replace(/[\s\u00a0\u200b]/g, '') && !c.querySelector(MEDIA);
+    viaId.forEach((tr, id) => {
+      if (!srIds.has(id) || !cellerIRad(tr).slice(1).every(tom)) return;
+      tal.tommeSr++;
+      if (skriv && valg.ryddQuiz) { tr.remove(); tal.fjerna++; }
+    });
+
+    // Faste høyder i tabellen (tabell, rader, celler)
+    const harHøgd = (el) => /(^|;)\s*height\s*:/i.test(el.getAttribute('style') || '');
+    tal.høgder = Array.from(tabell.querySelectorAll('tr'))
+      .filter(tr => harHøgd(tr) || cellerIRad(tr).some(harHøgd)).length;
+    if (skriv && (tal.høgder || harHøgd(tabell))) {
+      [tabell, ...tabell.querySelectorAll('tr,td,th')].forEach((el) => {
+        if (!harHøgd(el)) return;
+        el.style.removeProperty('height');
+        if (!el.getAttribute('style')?.trim()) el.removeAttribute('style');
+      });
+    }
+
+    // Justering: innholdet i cellene står øverst til venstre (som på nye malsider).
+    // Bare celler uten egen justering får det – en justering læreren har satt selv,
+    // røres ikke. Mellomoverskrifter (Leksjon 1–15) hoppes over. (2.12.2026)
+    const manglarJust = (c) => !c.style.verticalAlign || !c.style.textAlign;
+    const justRader = [kol.hovud, ...dataRader(tabell)].filter(tr => tr && cellerIRad(tr).some(manglarJust));
+    tal.justert = justRader.length;
+    if (skriv) justRader.forEach(tr => cellerIRad(tr).forEach((c) => {
+      if (!c.style.verticalAlign) c.style.verticalAlign = 'top';
+      if (!c.style.textAlign) c.style.textAlign = 'left';
+    }));
+
+    const endringar = tal.nye + (valg.medQuiz ? tal.nyeSr : 0) + tal.omdøypt + tal.kopla + tal.borte +
+      tal.tilbake + tal.høgder + tal.justert + (valg.ryddQuiz ? tal.tommeSr : 0);
     if (!skriv || !endringar) return { ok: true, tal, endringar, oppdatert: d.updated_at };
     sikreRettleiing(doc, tabell);
     const csrf = decodeURIComponent((document.cookie.match(/(?:^|;\s*)_csrf_token=([^;]*)/) || [])[1] || '');
@@ -1325,7 +1413,10 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed) {
 }
 
 // Plan og utføring fra popupen. Faget = faget i den aktive fanen.
-async function malsidePlan(utfør) {
+// valg (fra bekreftelsen i popupen): nn = Nynorsk-kolonne (bare ny side),
+// medQuiz = selvrettende quizer får rad (huskes per fag), ryddQuiz = fjern tomme
+// rader for selvrettende quizer (bare denne gangen).
+async function malsidePlan(utfør, valg = {}) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const kursId = tab?.url?.match(/\/courses\/(\d+)/)?.[1];
   if (!kursId) return { feil: 'Åpne faget i Canvas først (en side i faget, f.eks. Moduler).' };
@@ -1337,21 +1428,27 @@ async function malsidePlan(utfør) {
   const k = finnFag(kurs, nøkkelFor(tab.url, kursId));  // samme Canvas (beta/live) og samme fag
   const tittel = `Maler tilbakemeldinger – ${info.lærar} – ${info.kursnamn}`;
 
+  const sr = info.innleveringar.filter(i => i.sr === true).length;
   if (!k) {
-    if (!utfør) return { plan: { ny: true, tittel, antal: info.innleveringar.length } };
-    const laga = await iKanvas(tab.id, opprettMalside, [kursId, tittel, lagMalsideHtml(info.innleveringar)]);
+    if (!utfør) return { plan: { ny: true, tittel, antal: info.innleveringar.length, sr } };
+    const liste = valg.medQuiz ? info.innleveringar : info.innleveringar.filter(i => i.sr !== true);
+    const laga = await iKanvas(tab.id, opprettMalside, [kursId, tittel, lagMalsideHtml(liste, !!valg.nn)]);
     if (!laga?.url) return { feil: laga?.feil || 'Kunne ikke lage siden.' };
-    kurs.push({ kursId, url: laga.url, namn: info.kursnamn, nn: false });
+    kurs.push({ kursId, url: laga.url, namn: info.kursnamn, nn: !!valg.nn, medQuiz: !!valg.medQuiz });
     await chrome.storage.local.set({ kurs });
     await chrome.tabs.update(tab.id, { url: laga.url });
-    return { ok: true, ny: true, tittel, antal: info.innleveringar.length };
+    return { ok: true, ny: true, tittel, antal: liste.length };
   }
 
-  const plan = await iKanvas(tab.id, synkInnleveringar, [k.url, info.innleveringar, false, null]);
+  // Valget for selvrettende quizer huskes per fag (eldre fag: av)
+  const medQuiz = utfør ? !!valg.medQuiz : k.medQuiz === true;
+  if (utfør && k.medQuiz !== medQuiz) { k.medQuiz = medQuiz; await chrome.storage.local.set({ kurs }); }
+  const synkValg = { medQuiz, ryddQuiz: utfør && !medQuiz && !!valg.ryddQuiz };
+  const plan = await iKanvas(tab.id, synkInnleveringar, [k.url, info.innleveringar, false, null, synkValg]);
   if (!plan?.ok) return { feil: plan?.feil || 'Kunne ikke lese malsiden.' };
-  if (!utfør) return { plan: { ny: false, namn: k.namn, antal: info.innleveringar.length, tal: plan.tal, endringar: plan.endringar } };
+  if (!utfør) return { plan: { ny: false, namn: k.namn, antal: info.innleveringar.length, tal: plan.tal, endringar: plan.endringar, medQuiz } };
   if (!plan.endringar) return { ok: true, ny: false, tal: plan.tal, endringar: 0 };
-  const res = await iKanvas(tab.id, synkInnleveringar, [k.url, info.innleveringar, true, plan.oppdatert]);
+  const res = await iKanvas(tab.id, synkInnleveringar, [k.url, info.innleveringar, true, plan.oppdatert, synkValg]);
   if (!res?.ok) return { feil: res?.feil || 'Kunne ikke oppdatere malsiden.' };
   return { ok: true, ny: false, tal: res.tal, endringar: res.endringar };
 }
