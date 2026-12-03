@@ -538,16 +538,11 @@ async function copilotKøyring(prompt, berreLes) {
         for (let forsøk = 0; forsøk < 15 && !limt; forsøk++) {
           if (forsøk) merk('nytt limeforsøk ' + forsøk);
           felt.focus();
-          // Editoren tar bare imot innliming når markøren står i feltet; focus() alene
-          // setter ingen markør. Legg den inn og la editoren se valget før limet.
-          const valg = window.getSelection();
-          const r = document.createRange();
-          r.selectNodeContents(felt);
-          r.collapse(false);
-          valg.removeAllRanges();
-          valg.addRange(r);
-          document.dispatchEvent(new Event('selectionchange'));
-          await new Promise(ok => setTimeout(ok, 50));
+          // Editoren tar bare imot innliming når den har et valg (markør) i feltet;
+          // focus() alene gir ikke det. «Merk alt» i det tomme feltet + 300 ms er det
+          // som virket i konsolltest i det nye Copilot-oppsettet (3.12.2026).
+          document.execCommand('selectAll');
+          await new Promise(ok => setTimeout(ok, 300));
           const dt = new DataTransfer();
           dt.setData('text/plain', prompt);
           felt.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
