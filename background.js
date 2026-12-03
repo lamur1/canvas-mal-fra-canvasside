@@ -492,9 +492,19 @@ async function copilotKøyring(prompt, berreLes) {
   const KOPIER = '[data-testid="CopyButtonTestId"]';
 
   // Sensor 1: Lexical-editoren har koblet seg på chatfeltet
-  const felt = await ventPå(() =>
-    document.querySelector('#m365-chat-editor-target-element[data-lexical-editor="true"]'), 20000);
-  if (!felt) return ut({ feil: 'Copilot-feltet ble ikke klart. Er du logget inn i Copilot med skolekontoen?', steg: 'felt' });
+  // Microsoft bytter av og til ut chatfeltet (des. 2026: nytt oppsett «What can I help with?»).
+  // Først det kjente feltet, så ethvert synlig skrivefelt – det største vinner.
+  const synleg = e => { const r = e.getBoundingClientRect(); return r.width > 100 && r.height > 10; };
+  const finnFelt = () => {
+    const kjent = document.querySelector('#m365-chat-editor-target-element[data-lexical-editor="true"]');
+    if (kjent) return kjent;
+    const kand = [...document.querySelectorAll('[data-lexical-editor="true"], [contenteditable="true"], textarea')]
+      .filter(e => synleg(e) && !e.closest('[aria-hidden="true"]'));
+    kand.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width);
+    return kand[0] || null;
+  };
+  const felt = await ventPå(finnFelt, 20000);
+  if (!felt) return ut({ feil: `Fant ikke skrivefeltet i Copilot. Copilot kan ha fått nytt oppsett – si fra til den som vedlikeholder utvidelsen.`, steg: 'felt' });
   merk('felt klart');
 
   let svarBoks;
@@ -504,22 +514,33 @@ async function copilotKøyring(prompt, berreLes) {
     // Står det alt tekst i feltet: samme tekst (avbrutt forsøk) sendes som den er;
     // annen tekst → be bakgrunnen laste chatten på nytt (tømmer feltet).
     const utanMellomrom = s => rein(s).replace(/\s+/g, '');
-    if (rein(felt.innerText) && utanMellomrom(felt.innerText) !== utanMellomrom(prompt)) {
+    const feltTekst = () => felt.tagName === 'TEXTAREA' ? felt.value : felt.innerText;
+    if (rein(feltTekst()) && utanMellomrom(feltTekst()) !== utanMellomrom(prompt)) {
       return ut({ feil: 'Det stod annen tekst i Copilot-feltet.', steg: 'gammal_tekst' });
     }
-    if (!rein(felt.innerText)) {
+    if (!rein(feltTekst())) {
       felt.focus();
-      const dt = new DataTransfer();
-      dt.setData('text/plain', prompt);
-      felt.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      if (felt.tagName === 'TEXTAREA') {
+        // Vanlig tekstfelt (React): sett verdien via den native setteren og meld fra
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(felt, prompt);
+        felt.dispatchEvent(new Event('input', { bubbles: true }));
+      } else {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', prompt);
+        felt.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        // Godtar ikke feltet innliming, skrives teksten inn som tastetrykk
+        if (!(await ventPå(() => rein(feltTekst()), 1500))) document.execCommand('insertText', false, prompt);
+      }
     }
 
     // Sensor 2: teksten står i feltet og Send-knappen er aktiv
     const aktivSend = () => {
-      const s = document.querySelector('button[aria-label="Send"]');
+      const s = document.querySelector('button[aria-label="Send"]') ||
+        [...document.querySelectorAll('button')].find(b => /^(send|send melding|submit|sende)\b/i
+          .test(b.getAttribute('aria-label') || b.getAttribute('title') || '') || /send|submit/i.test(b.getAttribute('data-testid') || ''));
       return s && !s.disabled && s.getAttribute('aria-disabled') !== 'true' ? s : null;
     };
-    const send = await ventPå(() => rein(felt.innerText) && aktivSend(), 5000);
+    const send = await ventPå(() => rein(feltTekst()) && aktivSend(), 5000);
     if (!send) return ut({ feil: 'Teksten kom ikke inn i Copilot.', steg: 'innliming' });
     merk('innlimt, Send aktiv');
 
@@ -527,7 +548,7 @@ async function copilotKøyring(prompt, berreLes) {
     // antallet, som kan stå stille i en lang chat der Copilot bare viser de siste.
     const førSiste = sisteBoks();
     const nyBoks = () => { const b = sisteBoks(); return b && b !== førSiste ? b : null; };
-    const sendt = () => !!nyBoks() || !rein(felt.innerText);
+    const sendt = () => !!nyBoks() || !rein(feltTekst());
     send.click();
 
     // Sensor 2b: meldingen er faktisk sendt (ny meldingsboks eller tomt felt).
