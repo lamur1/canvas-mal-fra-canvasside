@@ -288,7 +288,8 @@ async function hentMal(tabId, malUrl, oppgavetittel, csrfToken, oppgaveId) {
           rader.find(r => tittelTekst(cellerIRad(r)[kol.tittel]) === normTittel(oppgavetittel));
         const celle = treff ? cellerIRad(treff)[kol.bm] || null : null;
         const nnCelle = treff && kol.nn >= 0 ? cellerIRad(treff)[kol.nn] || null : null;
-        if (!celle) return { feil: `Fant ingen mal for denne oppgaven.` };
+        // Tom bokmålscelle = ingen mal, også om det står igjen nynorsk (bokmålet er fasit)
+        if (!celle || !harInnhald(celle.innerHTML)) return { feil: `Fant ingen mal for denne oppgaven.` };
         const nn = nnCelle && harInnhald(nnCelle.innerHTML) ? nnCelle.innerHTML : '';
         const nnSig = nnCelle?.getAttribute('data-bm') || '';
         const nnKolonne = kol.nn >= 0;
@@ -968,6 +969,11 @@ async function skrivMalside(malUrl, lestVed, nye, valg) {
       const ny = nye[i];
       if (!ny) return;
       const td = cellerIRad(tr)[nnIdx];
+      if (ny.tøm) {
+        td.innerHTML = '';
+        ['data-bm', 'data-lt', 'data-nn'].forEach(a => td.removeAttribute(a));
+        return;
+      }
       td.innerHTML = ny.html;
       td.setAttribute('data-bm', ny.sig);                    // bokmålet nynorsken er laget fra
       if (ny.lt) td.setAttribute('data-lt', ny.lt);           // ledeteksten den er laget med
@@ -997,9 +1003,12 @@ async function skrivMalside(malUrl, lestVed, nye, valg) {
 // · modus 'alle': alle rader med bokmål, unntatt ✋ (med mindre taMedHand).
 // · rader: [i, …]: bare disse radene (↻ per rad på malsiden).
 function planForRader(rader, valg = {}) {
-  const plan = { omset: [], uendra: 0, handskrive: 0, tomme: 0, handOverskrive: 0 };
+  const plan = { omset: [], uendra: 0, handskrive: 0, tomme: 0, handOverskrive: 0, tøm: [] };
   rader.forEach((r, i) => {
-    if (!r.harBm) { plan.tomme++; return; }
+    // Bokmålet er fasit, nynorsken henger på det (prosjektleder 3.12.2026): er
+    // bokmålet slettet, fjernes nynorsken også – også den som er rettet for hånd.
+    // Forrige versjon finnes i sidens historikk.
+    if (!r.harBm) { if (r.harNn) plan.tøm.push(i); else plan.tomme++; return; }
     if (valg.rader) { if (valg.rader.includes(i)) plan.omset.push(i); return; }
     if (valg.modus === 'alle') {
       if (r.hand && !valg.taMedHand) plan.handskrive++;
@@ -1034,7 +1043,7 @@ async function oppdaterPlan(nøkkel) {
   const side = await iKanvas(tab.id, lesMalside, [k.url]);
   if (!side || side.feil) return { feil: side?.feil || 'Kunne ikke lese malsiden.' };
   const p = planForRader(side.rader);
-  return { plan: { omset: p.omset.length, uendra: p.uendra, handskrive: p.handskrive, tomme: p.tomme, totalt: side.rader.length } };
+  return { plan: { omset: p.omset.length, uendra: p.uendra, handskrive: p.handskrive, tomme: p.tomme, tøm: p.tøm.length, totalt: side.rader.length } };
 }
 
 // Én oppdatering om gangen per kurs (auto fra malsiden og SpeedGrader kan treffe samtidig)
@@ -1067,6 +1076,19 @@ async function oppdaterNynorskIndre(nøkkel, valg) {
   if (!side || side.feil) return { feil: side?.feil || 'Kunne ikke lese malsiden.' };
   if (valg.auto && !side.nnKolonne) return { ok: true, omsett: 0, ikkjeAktiv: true };
   const plan = planForRader(side.rader, valg);
+  const tømt = plan.tøm.length;
+  const tømTekst = tømt ? ` Nynorsk fjernet i ${tømt} ${tømt === 1 ? 'rad' : 'rader'} der bokmålet er slettet.` : '';
+  if (!plan.omset.length && tømt) {
+    const nyeT = {};
+    plan.tøm.forEach(i => { nyeT[i] = { tøm: true }; });
+    const skrive = await iKanvas(tab.id, skrivMalside, [k.url, side.oppdatert, nyeT]);
+    if (!skrive?.ok) {
+      await meld({ ferdig: true, ok: false, tekst: '⚠ ' + (skrive?.feil || 'Lagringen feilet.') });
+      return { feil: skrive?.feil || 'Lagringen feilet.' };
+    }
+    await meld({ ferdig: true, ok: true, tekst: '✓' + tømTekst });
+    return { ok: true, omsett: 0, tømt, rader: plan.tøm };
+  }
   if (!plan.omset.length) {
     // Ingen maler å oversette, men siden mangler Nynorsk-kolonnen og læreren har bedt om
     // den («Legg til Nynorsk-kolonnen …»): legg den inn likevel. Før 2.4 kom kolonnen bare
@@ -1160,20 +1182,21 @@ async function oppdaterNynorskIndre(nøkkel, valg) {
   }
 
   await meld({ tekst: 'Lagrer nynorsk på malsiden …' });
+  const omsett = Object.keys(nye).length;
+  plan.tøm.forEach(i => { nye[i] = { tøm: true }; });
   const skrive = await iKanvas(tab.id, skrivMalside, [k.url, side.oppdatert, nye]);
   if (!skrive?.ok) {
     await meld({ ferdig: true, ok: false, tekst: '⚠ ' + (skrive?.feil || 'Lagringen feilet.') });
     return { feil: skrive?.feil || 'Lagringen feilet.' };
   }
-  const omsett = Object.keys(nye).length;
-  let tekst = `✓ Nynorsk oppdatert: ${omsett} oversatt` + (feila.length ? `, ${feila.length} feilet (${feila.slice(0, 3).join('; ')})` : '') + '.';
+  let tekst = `✓ Nynorsk oppdatert: ${omsett} oversatt` + (feila.length ? `, ${feila.length} feilet (${feila.slice(0, 3).join('; ')})` : '') + '.' + tømTekst;
   if (valg.modus === 'alle' && plan.handskrive) tekst += ` ${plan.handskrive} rettet for hånd (✋) er hoppet over.`;
   if (plan.handOverskrive) {
     tekst += ` Merk: ${plan.handOverskrive} ${plan.handOverskrive === 1 ? 'mal du hadde' : 'maler du hadde'} rettet for hånd, ` +
       'er oversatt på nytt fordi bokmålet er endret. Forrige versjon finnes i sidens historikk.';
   }
   await meld({ ferdig: true, ok: !feila.length, tekst });
-  return { ok: true, omsett, feila, rader: Object.keys(nye).map(Number).sort((a, b) => a - b) };
+  return { ok: true, omsett, tømt, feila, rader: Object.keys(nye).map(Number).sort((a, b) => a - b) };
 }
 
 // ─── LAG MALSIDE FRÅ MODULANE ────────────────────────────────────────────────
@@ -1580,7 +1603,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   if (Date.now() - (sistAuto.get(tabId) || 0) >= 5000) {
     sistAuto.set(tabId, Date.now());
     const res = await oppdaterNynorsk(fagNøkkel(k), { tabId, melding: true, auto: true });
-    if (res.ok && res.omsett > 0) { lastMalsidePåNytt(tabId, k, 2500, res.rader); return; }
+    if (res.ok && (res.omsett > 0 || res.tømt > 0)) { lastMalsidePåNytt(tabId, k, 2500, res.rader); return; }
   }
   await visVerktøy(tabId, k);
 });
