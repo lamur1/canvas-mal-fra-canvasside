@@ -498,10 +498,15 @@ async function copilotKøyring(prompt, berreLes) {
   const finnFelt = () => {
     const kjent = document.querySelector('#m365-chat-editor-target-element[data-lexical-editor="true"]');
     if (kjent) return kjent;
-    const kand = [...document.querySelectorAll('[data-lexical-editor="true"], [contenteditable="true"], textarea')]
-      .filter(e => synleg(e) && !e.closest('[aria-hidden="true"]'));
-    kand.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width);
-    return kand[0] || null;
+    // Lexical-feltet først (des. 2026: <span data-lexical-editor role="textbox"> uten id) –
+    // det tar imot innliming; andre skrivefelt bare som reserve
+    for (const sel of ['[data-lexical-editor="true"][role="textbox"]', '[data-lexical-editor="true"]',
+      '[contenteditable="true"][role="textbox"]', '[contenteditable="true"]', 'textarea']) {
+      const kand = [...document.querySelectorAll(sel)].filter(e => synleg(e) && !e.closest('[aria-hidden="true"]'));
+      kand.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width);
+      if (kand[0]) return kand[0];
+    }
+    return null;
   };
   const felt = await ventPå(finnFelt, 20000);
   if (!felt) return ut({ feil: `Fant ikke skrivefeltet i Copilot. Copilot kan ha fått nytt oppsett – si fra til den som vedlikeholder utvidelsen.`, steg: 'felt' });
@@ -529,7 +534,7 @@ async function copilotKøyring(prompt, berreLes) {
         dt.setData('text/plain', prompt);
         felt.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
         // Godtar ikke feltet innliming, skrives teksten inn som tastetrykk
-        if (!(await ventPå(() => rein(feltTekst()), 1500))) document.execCommand('insertText', false, prompt);
+        if (!(await ventPå(() => rein(feltTekst()), 3000))) document.execCommand('insertText', false, prompt);
       }
     }
 
