@@ -607,7 +607,7 @@ async function lastInn(tabId, url, vis) {
   const lasting = ventPåNyLasting(tabId, 30000);
   await chrome.tabs.update(tabId, vis ? { url, active: true } : { url });
   if (!(await lasting)) return false;
-  await ventPåCopilot(tabId, 20000);
+  await ventPåCopilot(tabId, 40000);
   return true;
 }
 
@@ -631,7 +631,11 @@ async function køyrIFane(tabId, prompt, berreLes = false, nyttForsøk = true) {
     }
     // Adressen (uten spørredel) står i meldingen, så feilsøking ikke må gjette
     return nå?.url && !erCopilotAdresse(nå.url)
-      ? { feil: `Du er ikke innlogget i Copilot (fanen havnet på ${new URL(nå.url).host}). Logg inn med skolekontoen i Copilot-fanen og prøv igjen.`, steg: 'innlogging' }
+      // Sidetittelen (f.eks. «Velg en konto», «Logg på kontoen din») og versjonen
+      // står i meldingen, så feilsøking hos en lærer ikke må gjette (3.12.2026)
+      ? { feil: `Du er ikke innlogget i Copilot (fanen står på ${new URL(nå.url).host}` +
+          (nå.title ? ` – «${nå.title}»` : '') + `, versjon ${chrome.runtime.getManifest().version}). ` +
+          'Gå til Copilot-fanen, fullfør det Microsoft spør om (velg skolekontoen, svar Ja på «Vil du forbli pålogget?»), og prøv igjen.', steg: 'innlogging' }
       : { feil: 'Copilot: ' + e.message, steg: 'ukjend' };
   }
 }
@@ -672,7 +676,7 @@ async function køyrCopilotIndre(prompt, tilbakeTabId, ltHash) {
   if (!tab) {
     tab = await chrome.tabs.create({ url: await nyChatUrl(), active: false, pinned: true });
     await ventPåLasting(tab.id, 30000);
-    await ventPåCopilot(tab.id, 20000);  // ev. innloggingsomvei
+    await ventPåCopilot(tab.id, 40000);  // ev. innloggingsomvei
   }
   await chrome.storage.local.set({ copilotTabId: tab.id });
 
@@ -1128,8 +1132,11 @@ async function oppdaterNynorskIndre(nøkkel, valg) {
 // veiledningsboks og én rad per innlevering i modulene (oppgave, New Quiz, quiz,
 // vurdert diskusjon), i modulrekkefølge. Tittelen er en lenke til oppgaven og
 // akkurat lik navnet i SpeedGrader. Mellomoverskrifter per 15 leksjoner.
-// Finnes malsiden for faget alt, legges bare innleveringene som mangler, til –
-// eksisterende rader røres ikke.
+// Finnes malsiden for faget alt, legges bare innleveringene som mangler, til.
+// Bare de 15 FØRSTE modulene teller (3.12.2026): hvert semesterfag har 15
+// leksjonsmoduler øverst i modullista (L1–15 høst, L16–30 vår), publisert eller
+// ikke – tidlig i semesteret er bare noen få publisert. Moduler etter de 15
+// (testmoduler, kopier) hører ikke til leksjonene.
 
 // Kjører i Canvas-fanen: fag, lærer og innleveringer i modulrekkefølge
 async function lesInnleveringar(kursId) {
@@ -1150,7 +1157,8 @@ async function lesInnleveringar(kursId) {
     const viaId = new Map(oppg.map(a => [a.id, a]));
     const viaQuiz = new Map(oppg.filter(a => a.quiz_id).map(a => [a.quiz_id, a]));
     const viaDisk = new Map(oppg.filter(a => a.discussion_topic?.id).map(a => [a.discussion_topic.id, a]));
-    const modular = await hentAlle(`/api/v1/courses/${kursId}/modules?per_page=100`);
+    const modular = (await hentAlle(`/api/v1/courses/${kursId}/modules?per_page=100`))
+      .sort((a, b) => a.position - b.position).slice(0, 15);
     const ut = [];
     const sett = new Set();
     for (const m of modular) {
@@ -1274,7 +1282,8 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed, valg = {}) {
       const id = oppgaveIdFor(c);
       if (id) viaId.set(id, tr); else viaNamn.set(tittelTekst(c), tr);
     });
-    const tal = { nye: 0, nyeSr: 0, omdøypt: 0, kopla: 0, borte: 0, tilbake: 0, høgder: 0, tommeSr: 0, fjerna: 0 };
+    const tal = { nye: 0, nyeSr: 0, omdøypt: 0, kopla: 0, borte: 0, tilbake: 0, høgder: 0, tommeSr: 0, fjerna: 0,
+      tommeUtanfor: 0, fjernaUtanfor: 0, ustokka: 0 };
     const srIds = new Set(alle.filter(i => i.sr === true).map(i => i.id));
     const iModular = new Set(alle.map(i => i.id));
     const radFor = new Map();   // innlevering-ID → rad (til plassering av nye)
@@ -1358,7 +1367,7 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed, valg = {}) {
         const s = doc.createElement('span');
         s.setAttribute('data-mal-borte', '1');
         s.setAttribute('style', 'color: #b3261e; font-size: 12px;');
-        s.textContent = ' ⚠ finnes ikke lenger i modulene';
+        s.textContent = ' ⚠ ikke i leksjonsmodulene';
         c.appendChild(s);
       }
     });
@@ -1373,6 +1382,43 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed, valg = {}) {
       tal.tommeSr++;
       if (skriv && valg.ryddQuiz) { tr.remove(); tal.fjerna++; }
     });
+
+    // Tomme rader for oppgaver som ikke er i leksjonsmodulene (testmoduler etter
+    // de 15, slettede oppgaver). Eget valg – rader med tekst røres aldri. (3.12.2026)
+    viaId.forEach((tr, id) => {
+      if (iModular.has(id) || !tr.isConnected || !cellerIRad(tr).slice(1).every(tom)) return;
+      tal.tommeUtanfor++;
+      if (skriv && valg.ryddUtanfor) { tr.remove(); tal.fjernaUtanfor++; }
+    });
+
+    // Sortering i modulrekkefølge (eget valg, 3.12.2026). Hver rad med oppgave i
+    // leksjonsmodulene starter en gruppe; rader uten slik oppgave (laget for hånd,
+    // ⚠-rader, mellomoverskrifter) følger raden over seg. Rader før første oppgave
+    // blir stående først. «Står feil» = minste antall rader som må flyttes
+    // (grupper minus lengste delfølge som alt står i riktig rekkefølge).
+    const rekkjefølgje = new Map(alle.map((inn, n) => [inn.id, n]));
+    const alleRader = Array.from(tabell.querySelectorAll('tr')).filter(tr => tr !== kol.hovud);
+    const forelder = alleRader[0]?.parentNode;
+    if (forelder && alleRader.every(tr => tr.parentNode === forelder)) {
+      const først = [], grupper = [];
+      for (const tr of alleRader) {
+        const id = !tr.hasAttribute('data-mal-seksjon') && cellerIRad(tr).length >= 2
+          ? oppgaveIdFor(cellerIRad(tr)[kol.tittel]) : '';
+        const n = rekkjefølgje.get(id);
+        if (n !== undefined) grupper.push({ n, rader: [tr] });
+        else (grupper.length ? grupper[grupper.length - 1].rader : først).push(tr);
+      }
+      const halar = [];  // lengste stigende delfølge (patience sorting)
+      for (const g of grupper) {
+        let lo = 0, hi = halar.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (halar[mid] < g.n) lo = mid + 1; else hi = mid; }
+        halar[lo] = g.n;
+      }
+      tal.ustokka = grupper.length - halar.length;
+      if (skriv && valg.sorter && tal.ustokka) {
+        [...først, ...grupper.sort((a, b) => a.n - b.n).flatMap(g => g.rader)].forEach(tr => forelder.appendChild(tr));
+      }
+    }
 
     // Faste høyder i tabellen (tabell, rader, celler)
     const harHøgd = (el) => /(^|;)\s*height\s*:/i.test(el.getAttribute('style') || '');
@@ -1398,7 +1444,8 @@ async function synkInnleveringar(malUrl, alle, skriv, lestVed, valg = {}) {
     }));
 
     const endringar = tal.nye + (valg.medQuiz ? tal.nyeSr : 0) + tal.omdøypt + tal.kopla + tal.borte +
-      tal.tilbake + tal.høgder + tal.justert + (valg.ryddQuiz ? tal.tommeSr : 0);
+      tal.tilbake + tal.høgder + tal.justert + (valg.ryddQuiz ? tal.tommeSr : 0) +
+      (valg.ryddUtanfor ? tal.tommeUtanfor : 0) + (valg.sorter ? tal.ustokka : 0);
     if (!skriv || !endringar) return { ok: true, tal, endringar, oppdatert: d.updated_at };
     sikreRettleiing(doc, tabell);
     const csrf = decodeURIComponent((document.cookie.match(/(?:^|;\s*)_csrf_token=([^;]*)/) || [])[1] || '');
@@ -1443,7 +1490,8 @@ async function malsidePlan(utfør, valg = {}) {
   // Valget for selvrettende quizer huskes per fag (eldre fag: av)
   const medQuiz = utfør ? !!valg.medQuiz : k.medQuiz === true;
   if (utfør && k.medQuiz !== medQuiz) { k.medQuiz = medQuiz; await chrome.storage.local.set({ kurs }); }
-  const synkValg = { medQuiz, ryddQuiz: utfør && !medQuiz && !!valg.ryddQuiz };
+  const synkValg = { medQuiz, ryddQuiz: utfør && !medQuiz && !!valg.ryddQuiz,
+    ryddUtanfor: utfør && !!valg.ryddUtanfor, sorter: utfør && !!valg.sorter };
   const plan = await iKanvas(tab.id, synkInnleveringar, [k.url, info.innleveringar, false, null, synkValg]);
   if (!plan?.ok) return { feil: plan?.feil || 'Kunne ikke lese malsiden.' };
   if (!utfør) return { plan: { ny: false, namn: k.namn, antal: info.innleveringar.length, tal: plan.tal, endringar: plan.endringar, medQuiz } };

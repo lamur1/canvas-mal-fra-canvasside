@@ -255,12 +255,12 @@ document.getElementById('lag-malside').addEventListener('click', async () => {
       t.nyeSr && `· ${t.nyeSr} selvrettende quizer har ingen rad – legges til bare hvis du krysser av under`,
       t.omdøypt && `· ${t.omdøypt} oppgaver har fått nytt navn – tittelen oppdateres`,
       t.kopla && `· ${t.kopla} rader kobles til oppgaven sin (lenke)`,
-      t.borte && `· ${t.borte} oppgaver finnes ikke lenger i modulene – raden merkes ⚠ (slettes ikke)`,
+      t.borte && `· ${t.borte} oppgaver er ikke i leksjonsmodulene (de 15 første modulene) – raden merkes ⚠ (slettes ikke)`,
       t.tilbake && `· ${t.tilbake} oppgaver er tilbake i modulene – ⚠-merket fjernes`,
       t.høgder && `· Fast høyde fjernes i ${t.høgder} rader – radene blir like høye som innholdet`,
       t.justert && `· Innholdet justeres øverst til venstre i ${t.justert} rader`
     ].filter(Boolean);
-    if (!linjer.length && !t.tommeSr) {
+    if (!linjer.length && !t.tommeSr && !t.tommeUtanfor && !t.ustokka) {
       el.style.color = 'green';
       el.textContent = `✓ Malsiden for «${p.namn}» er i takt med modulene (${p.antal} innleveringer).`;
       return;
@@ -271,6 +271,11 @@ document.getElementById('lag-malside').addEventListener('click', async () => {
     if (t.nyeSr || p.medQuiz || t.tommeSr) valg.push(quizValg(p.medQuiz, 0));
     if (t.tommeSr) valg.push({ id: 'ryddQuiz', tekst: `Fjern ${t.tommeSr} tomme rader for selvrettende quizer`, på: false,
       hint: 'Bare rader uten tekst i noen kolonne. Kan angres i sidens versjonshistorikk i Canvas.', avHvis: 'medQuiz' });
+    // 3.12.2026: rader utenfor de 15 leksjonsmodulene og rekkefølge
+    if (t.tommeUtanfor) valg.push({ id: 'ryddUtanfor', tekst: `Fjern ${t.tommeUtanfor} tomme rader som ikke hører til leksjonsmodulene`, på: false,
+      hint: 'Oppgaver i moduler etter de 15 første (f.eks. testmoduler) eller som er slettet. Rader med tekst røres aldri.' });
+    if (t.ustokka) valg.push({ id: 'sorter', tekst: 'Sorter radene i samme rekkefølge som modulene', på: false,
+      hint: `${t.ustokka} rader står i feil rekkefølge. Rader du har laget selv, følger raden over seg. Ingen tekst endres.` });
   }
   el.textContent = '';
   const svar = await spør(spørsmål, p.ny ? 'Lag siden' : 'Oppdater', valg);
@@ -284,7 +289,8 @@ document.getElementById('lag-malside').addEventListener('click', async () => {
   else {
     const t = res.tal || {};
     el.textContent = '✓ Malsiden er oppdatert fra modulene' +
-      (t.fjerna ? ` – ${t.fjerna} tomme quiz-rader fjernet` : '') + '.';
+      (t.fjerna ? ` – ${t.fjerna} tomme quiz-rader fjernet` : '') +
+      (t.fjernaUtanfor ? ` – ${t.fjernaUtanfor} tomme rader utenfor leksjonsmodulene fjernet` : '') + '.';
   }
   lastKursliste();
 });
