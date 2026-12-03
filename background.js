@@ -530,11 +530,20 @@ async function copilotKøyring(prompt, berreLes) {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(felt, prompt);
         felt.dispatchEvent(new Event('input', { bubbles: true }));
       } else {
-        const dt = new DataTransfer();
-        dt.setData('text/plain', prompt);
-        felt.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-        // Godtar ikke feltet innliming, skrives teksten inn som tastetrykk
-        if (!(await ventPå(() => rein(feltTekst()), 3000))) document.execCommand('insertText', false, prompt);
+        // Rett etter at en ny chat er lastet, står feltet i siden før editoren lytter
+        // på innliming – da overses limet stille. Prøv på nytt (inntil ca. 12 s) i stedet
+        // for å gå rett til innskriving, som tar lang tid med store maltekster.
+        let limt = false;
+        for (let forsøk = 0; forsøk < 15 && !limt; forsøk++) {
+          if (forsøk) merk('nytt limeforsøk ' + forsøk);
+          felt.focus();
+          const dt = new DataTransfer();
+          dt.setData('text/plain', prompt);
+          felt.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+          limt = !!(await ventPå(() => rein(feltTekst()), 800));
+        }
+        // Siste utvei: teksten skrives inn (tregt, men den kommer fram)
+        if (!limt) { felt.focus(); document.execCommand('insertText', false, prompt); }
       }
     }
 
@@ -547,6 +556,11 @@ async function copilotKøyring(prompt, berreLes) {
     };
     const send = await ventPå(() => rein(feltTekst()) && aktivSend(), 5000);
     if (!send) return ut({ feil: 'Teksten kom ikke inn i Copilot.', steg: 'innliming' });
+    // Kom et sent limeforsøk inn i tillegg (teksten dobbelt), sendes ingenting –
+    // bakgrunnen laster chatten på nytt og prøver igjen
+    if (utanMellomrom(feltTekst()).length > utanMellomrom(prompt).length * 1.5) {
+      return ut({ feil: 'Teksten kom inn to ganger i Copilot-feltet.', steg: 'gammal_tekst' });
+    }
     merk('innlimt, Send aktiv');
 
     // Ny melding kjennes igjen på at SISTE meldingsboks er et nytt element – ikke på
