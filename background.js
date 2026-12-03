@@ -509,7 +509,7 @@ async function copilotKøyring(prompt, berreLes) {
     }
     return null;
   };
-  const felt = await ventPå(finnFelt, 20000);
+  let felt = await ventPå(finnFelt, 20000);
   if (!felt) return ut({ feil: `Fant ikke skrivefeltet i Copilot. Copilot kan ha fått nytt oppsett – si fra til den som vedlikeholder utvidelsen.`, steg: 'felt' });
   merk('felt klart');
 
@@ -520,7 +520,11 @@ async function copilotKøyring(prompt, berreLes) {
     // Står det alt tekst i feltet: samme tekst (avbrutt forsøk) sendes som den er;
     // annen tekst → be bakgrunnen laste chatten på nytt (tømmer feltet).
     const utanMellomrom = s => rein(s).replace(/\s+/g, '');
-    const feltTekst = () => felt.tagName === 'TEXTAREA' ? felt.value : felt.innerText;
+    // Rett etter omlasting kan feltet vi fant, byttes ut av Copilot (React tegner på nytt).
+    // Et felt som ikke lenger er i siden, erstattes med det som står der nå – ellers limes
+    // det inn i et felt ingen ser, og teksten i det nye feltet blir aldri oppdaget (3.12.2026).
+    const fersk = () => { if (!felt.isConnected) felt = finnFelt() || felt; return felt; };
+    const feltTekst = () => fersk().tagName === 'TEXTAREA' ? felt.value : felt.innerText;
     if (rein(feltTekst()) && utanMellomrom(feltTekst()) !== utanMellomrom(prompt)) {
       return ut({ feil: 'Det stod annen tekst i Copilot-feltet.', steg: 'gammal_tekst' });
     }
@@ -536,8 +540,8 @@ async function copilotKøyring(prompt, berreLes) {
         // for å gå rett til innskriving, som tar lang tid med store maltekster.
         let limt = false;
         for (let forsøk = 0; forsøk < 15 && !limt; forsøk++) {
-          if (forsøk) merk('nytt limeforsøk ' + forsøk);
-          felt.focus();
+          if (forsøk) merk('nytt limeforsøk ' + forsøk + (felt.isConnected ? '' : ' (nytt felt)'));
+          fersk().focus();
           // Editoren tar bare imot innliming når den har et valg (markør) i feltet;
           // focus() alene gir ikke det. «Merk alt» i det tomme feltet + 300 ms er det
           // som virket i konsolltest i det nye Copilot-oppsettet (3.12.2026).
@@ -549,7 +553,7 @@ async function copilotKøyring(prompt, berreLes) {
           limt = !!(await ventPå(() => rein(feltTekst()), 800));
         }
         // Siste utvei: teksten skrives inn (tregt, men den kommer fram)
-        if (!limt) { felt.focus(); document.execCommand('insertText', false, prompt); }
+        if (!limt) { fersk().focus(); document.execCommand('insertText', false, prompt); }
       }
     }
 
@@ -580,7 +584,7 @@ async function copilotKøyring(prompt, berreLes) {
     // Gir klikket ingen melding, prøves Enter i feltet.
     if (await ventPå(sendt, 3000)) merk('sendt med klikk');
     else {
-      felt.focus();
+      fersk().focus();
       for (const type of ['keydown', 'keypress', 'keyup']) {
         felt.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       }
